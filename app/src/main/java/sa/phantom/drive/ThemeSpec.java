@@ -16,18 +16,19 @@ import java.util.Set;
 public final class ThemeSpec {
 
     public enum Layout {
-        SPLIT("مقسوم"), MAP_FIRST("الخريطة أولاً"), DASH("لوحة عدادات"), GRID("شبكة"), MINIMAL("بسيط");
+        PRO("احترافي"), SPLIT("مقسوم"), MAP_FIRST("الخريطة أولاً"), DASH("لوحة عدادات"), GRID("شبكة"), MINIMAL("بسيط");
         public final String ar;
         Layout(String ar) { this.ar = ar; }
     }
 
     /** Card identifiers. The dock (apps/phone/themes/settings) is always shown for safety. */
-    public static final String NAV = "nav", SPEED = "speed", MEDIA = "media", FAVS = "favs", CLOCK = "clock";
-    public static final List<String> CARDS = Arrays.asList(NAV, SPEED, MEDIA, FAVS, CLOCK);
+    public static final String MAP = "map", NAV = "nav", SPEED = "speed", MEDIA = "media", FAVS = "favs", CLOCK = "clock";
+    public static final List<String> CARDS = Arrays.asList(MAP, NAV, SPEED, MEDIA, FAVS, CLOCK);
     public static final int FORMAT_VERSION = 1;
 
     public static String cardName(String id) {
         switch (id) {
+            case MAP: return "الخريطة الحية";
             case NAV: return "الملاحة";
             case SPEED: return "السرعة و GPS";
             case MEDIA: return "الوسائط";
@@ -38,7 +39,7 @@ public final class ThemeSpec {
     }
 
     public String name = "PHANTOM";
-    public Layout layout = Layout.SPLIT;
+    public Layout layout = Layout.PRO;
     public int bg1 = 0xFF08111F, bg2 = 0xFF0F2740, accent = 0xFF62D7FF;
     /** Gradient angle, multiple of 45. */
     public int angle = 135;
@@ -81,21 +82,21 @@ public final class ThemeSpec {
     /** 15 original presets spanning all five layouts. No third-party artwork. */
     public static List<ThemeSpec> presets() {
         List<ThemeSpec> l = new ArrayList<>();
-        l.add(p("PHANTOM",       Layout.SPLIT,     0xFF060B16, 0xFF10263F, 0xFF62D7FF, 135, 18, NAV, SPEED, MEDIA, FAVS));
-        l.add(p("MAP FIRST",     Layout.MAP_FIRST, 0xFF07131C, 0xFF0B2A36, 0xFF52F2D0, 90, 16, NAV, FAVS, SPEED, MEDIA));
-        l.add(p("DESERT",        Layout.DASH,      0xFF221A10, 0xFF4A3520, 0xFFE8BD64, 45, 22, SPEED, NAV, MEDIA, CLOCK));
-        l.add(p("HORIZON",       Layout.SPLIT,     0xFF081626, 0xFF173A5E, 0xFF79B9FF, 180, 20, NAV, CLOCK, SPEED, MEDIA));
-        l.add(p("BLACK DIAMOND", Layout.GRID,      0xFF0B0A08, 0xFF1F1A12, 0xFFE8BD64, 135, 10, NAV, SPEED, MEDIA, FAVS, CLOCK));
-        l.add(p("NEURAL",        Layout.MAP_FIRST, 0xFF051416, 0xFF0D3036, 0xFF4FF0C8, 135, 24, NAV, SPEED, MEDIA));
+        l.add(p("PHANTOM",       Layout.PRO,       0xFF060B16, 0xFF0E1E33, 0xFF62D7FF, 135, 20, MAP, CLOCK, MEDIA, FAVS));
+        l.add(p("MAP FIRST",     Layout.MAP_FIRST, 0xFF07131C, 0xFF0B2A36, 0xFF52F2D0, 90, 16, MAP, NAV, FAVS, MEDIA));
+        l.add(p("DESERT",        Layout.DASH,      0xFF221A10, 0xFF4A3520, 0xFFE8BD64, 45, 22, SPEED, MAP, MEDIA, CLOCK));
+        l.add(p("HORIZON",       Layout.PRO,       0xFF081626, 0xFF173A5E, 0xFF79B9FF, 180, 20, MAP, CLOCK, FAVS, MEDIA));
+        l.add(p("BLACK DIAMOND", Layout.GRID,      0xFF0B0A08, 0xFF1F1A12, 0xFFE8BD64, 135, 10, MAP, NAV, SPEED, MEDIA, FAVS, CLOCK));
+        l.add(p("NEURAL",        Layout.MAP_FIRST, 0xFF051416, 0xFF0D3036, 0xFF4FF0C8, 135, 24, MAP, SPEED, MEDIA));
         l.add(p("INFINITY",      Layout.MINIMAL,   0xFF0C0D12, 0xFF1B1D28, 0xFFB8CCFF, 90, 28, CLOCK, NAV));
         l.add(p("AURORA",        Layout.GRID,      0xFF140F24, 0xFF2D1F4D, 0xFFC5A0FF, 45, 20, NAV, MEDIA, SPEED, FAVS));
         l.add(p("COMMANDER",     Layout.DASH,      0xFF12160F, 0xFF2A3322, 0xFFB5CE76, 90, 6, SPEED, NAV, FAVS, CLOCK));
-        l.add(p("ICE",           Layout.MAP_FIRST, 0xFF0D1B29, 0xFF1F3D58, 0xFFA9E5FF, 135, 18, NAV, MEDIA, CLOCK));
-        l.add(p("FOREST",        Layout.SPLIT,     0xFF0A1C15, 0xFF173B2C, 0xFF75DC9B, 90, 16, NAV, MEDIA, SPEED));
+        l.add(p("ICE",           Layout.PRO,       0xFF0D1B29, 0xFF1F3D58, 0xFFA9E5FF, 135, 18, MAP, CLOCK, MEDIA));
+        l.add(p("FOREST",        Layout.SPLIT,     0xFF0A1C15, 0xFF173B2C, 0xFF75DC9B, 90, 16, MAP, MEDIA, SPEED));
         l.add(p("SUNSET",        Layout.DASH,      0xFF24121A, 0xFF4E2430, 0xFFFFA681, 45, 24, MEDIA, NAV, SPEED, CLOCK));
         l.add(p("GRAPHITE",      Layout.MINIMAL,   0xFF16181D, 0xFF2A2E36, 0xFFC6D1DD, 180, 12, NAV, MEDIA));
         l.add(p("OCEAN",         Layout.GRID,      0xFF061E2B, 0xFF0C3D52, 0xFF6CE6D9, 135, 18, NAV, SPEED, FAVS, MEDIA, CLOCK));
-        l.add(p("DAYLIGHT",      Layout.SPLIT,     0xFFE8EDF3, 0xFFCAD7E6, 0xFF075DAF, 135, 18, NAV, SPEED, MEDIA, FAVS));
+        l.add(p("DAYLIGHT",      Layout.PRO,       0xFFE8EDF3, 0xFFCAD7E6, 0xFF075DAF, 135, 18, MAP, CLOCK, MEDIA, FAVS));
         return l;
     }
 

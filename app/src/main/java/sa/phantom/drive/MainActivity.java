@@ -18,6 +18,7 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.location.Location;
 import android.location.LocationListener;
@@ -86,11 +87,14 @@ public class MainActivity extends Activity implements LocationListener {
 
     private Bitmap logo;
     private final Handler h = new Handler(Looper.getMainLooper());
-    private final List<TextView> timeViews = new ArrayList<>(), dateViews = new ArrayList<>();
-    private TextView speedView, gpsView;
+    private final List<TextView> timeViews = new ArrayList<>(), dateViews = new ArrayList<>(),
+            ampmViews = new ArrayList<>(), hijriViews = new ArrayList<>(),
+            speedViews = new ArrayList<>(), gpsViews = new ArrayList<>();
+    private LiveMap liveMap;
     private ScrollView factoryScrollView;
 
-    private final SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm", Locale.forLanguageTag("ar-SA-u-nu-latn"));
+    private final SimpleDateFormat time24 = new SimpleDateFormat("HH:mm", Locale.forLanguageTag("ar-SA-u-nu-latn"));
+    private final SimpleDateFormat time12 = new SimpleDateFormat("h:mm", Locale.forLanguageTag("ar-SA-u-nu-latn"));
     private final SimpleDateFormat dateFmt = new SimpleDateFormat("EEEE d MMMM", Locale.forLanguageTag("ar-SA-u-nu-latn"));
 
     // ------------------------------------------------------------------ lifecycle
@@ -101,6 +105,11 @@ public class MainActivity extends Activity implements LocationListener {
         lm = (LocationManager) getSystemService(LOCATION_SERVICE);
         spec = loadSpec();
         loadLogo();
+        liveMap = new LiveMap(this);
+        try {
+            liveMap.setStart(Double.parseDouble(prefs.getString("lat", "24.7136")),
+                    Double.parseDouble(prefs.getString("lng", "46.6753")), prefs.contains("lat"));
+        } catch (NumberFormatException ignored) { }
         render();
         if (isSplitHost()) handleSplitIntent(getIntent());
         else if (b == null && !autoSplitDone && splitEnabled() && prefs.getBoolean("autoSplit", false)) {
@@ -154,6 +163,7 @@ public class MainActivity extends Activity implements LocationListener {
         boolean specChanged = !saved.isEmpty() && !saved.equals(spec.toJson());
         if (specChanged) { try { spec = ThemeSpec.fromJson(saved); } catch (IllegalArgumentException ignored) { } }
         if (specChanged || computeDay() != day) render();
+        liveMap.onResume();
         updateClock();
         scheduleMinute();
         startGps();
@@ -165,10 +175,10 @@ public class MainActivity extends Activity implements LocationListener {
     @Override
     protected void onStop() {
         super.onStop();
+        liveMap.onStop();
         if (!isChangingConfigurations()) {
             released = true;
-            timeViews.clear(); dateViews.clear();
-            speedView = null; gpsView = null; factoryScrollView = null;
+            clearViewRefs();
             setContentView(new View(this));
         }
     }
@@ -176,12 +186,26 @@ public class MainActivity extends Activity implements LocationListener {
     @Override
     protected void onStart() {
         super.onStart();
+        liveMap.onStart();
         if (released) { released = false; render(); }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (liveMap != null) liveMap.onDestroy();
+        super.onDestroy();
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        if (liveMap != null) liveMap.onLowMemory();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        liveMap.onPause();
         h.removeCallbacks(minuteTick);
         h.removeCallbacks(staleCheck);
         stopGps();
@@ -285,9 +309,27 @@ public class MainActivity extends Activity implements LocationListener {
 
     private void updateClock() {
         Date now = new Date();
-        String t = timeFmt.format(now), d = dateFmt.format(now);
+        boolean h24 = prefs.getBoolean("clock24", false);
+        String t = (h24 ? time24 : time12).format(now);
+        String ampm = h24 ? "" : (Calendar.getInstance().get(Calendar.AM_PM) == Calendar.AM ? "ص" : "م");
+        String d = dateFmt.format(now);
+        String hj = hijri(now);
         for (TextView v : timeViews) v.setText(t);
+        for (TextView v : ampmViews) { v.setText(ampm); v.setVisibility(h24 ? View.GONE : View.VISIBLE); }
         for (TextView v : dateViews) v.setText(d);
+        for (TextView v : hijriViews) { v.setText(hj); v.setVisibility(hj.isEmpty() ? View.GONE : View.VISIBLE); }
+    }
+
+    private Object hijriFmt;
+
+    /** Umm al-Qura Hijri date via the platform ICU (Android 7+), offline. */
+    private String hijri(Date d) {
+        if (Build.VERSION.SDK_INT < 24) return "";
+        try {
+            if (hijriFmt == null) hijriFmt = new android.icu.text.SimpleDateFormat("d MMMM y",
+                    new android.icu.util.ULocale("ar_SA@calendar=islamic-umalqura;numbers=latn"));
+            return ((android.icu.text.SimpleDateFormat) hijriFmt).format(d) + " هـ";
+        } catch (Throwable t) { return ""; }
     }
 
     // ------------------------------------------------------------------ units & widgets
@@ -306,6 +348,9 @@ public class MainActivity extends Activity implements LocationListener {
         Configuration c = getResources().getConfiguration();
         return c.screenWidthDp >= c.screenHeightDp;
     }
+
+    private static final Typeface LIGHT = Typeface.create("sans-serif-light", Typeface.NORMAL);
+    private static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
 
     private TextView text(String s, float sp, int color) {
         TextView v = new TextView(this);
@@ -339,17 +384,63 @@ public class MainActivity extends Activity implements LocationListener {
         }
     }
 
+    private Drawable icon(int res, int color, float sizeDp) {
+        try {
+            Drawable d = getDrawable(res);
+            if (d == null) return null;
+            d = d.mutate();
+            d.setTint(color);
+            int sz = dp(sizeDp);
+            d.setBounds(0, 0, sz, sz);
+            return d;
+        } catch (Exception e) { return null; }
+    }
+
     /** Large touch target (≥52dp). primary=true fills with the accent colour. */
     private TextView button(String label, boolean primary, final Runnable click) {
-        TextView v = text(label, 17, primary ? pal.onAccent : pal.fg);
+        TextView v = text(label, 16, primary ? pal.onAccent : pal.fg);
         v.setMinHeight(Math.max(rawDp(48), dp(52)));
-        v.setTypeface(Typeface.DEFAULT, primary ? Typeface.BOLD : Typeface.NORMAL);
-        int fill = primary ? pal.accent : ThemeSpec.Colors.withAlpha(pal.fg, 0x14);
-        v.setBackground(shape(fill, primary ? 0 : pal.stroke, Math.min(spec.radius, 16)));
+        v.setTypeface(MEDIUM);
+        int fill = primary ? pal.accent : ThemeSpec.Colors.withAlpha(pal.fg, 0x12);
+        v.setBackground(shape(fill, 0, Math.min(spec.radius, 14)));
         v.setFocusable(true);
         v.setClickable(true);
-        v.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View w) { click.run(); } });
+        v.setOnClickListener(w -> click.run());
         return v;
+    }
+
+    /** Icon above a short label — the car-launcher tile style. Empty label = icon only. */
+    private TextView tile(int res, String label, boolean primary, Runnable click) {
+        TextView b = button(label, primary, click);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13 * ui);
+        Drawable d = icon(res, primary ? pal.onAccent : pal.fg, label.isEmpty() ? 28 : 24);
+        if (d != null) {
+            b.setCompoundDrawables(null, d, null, null);
+            b.setCompoundDrawablePadding(dp(3));
+        }
+        b.setPadding(dp(4), dp(8), dp(4), dp(7));
+        if (!label.isEmpty()) b.setContentDescription(label);
+        return b;
+    }
+
+    /** Translucent rounded pill used on top of the live map. */
+    private TextView pill(int res, String label, boolean primary, Runnable click) {
+        TextView b = text(label, 14, primary ? pal.onAccent : 0xFFFFFFFF);
+        b.setTypeface(MEDIUM);
+        b.setSingleLine(true);
+        b.setBackground(shape(primary ? pal.accent : 0xCC0B1220, 0, 22));
+        b.setMinHeight(Math.max(rawDp(48), dp(48)));
+        b.setPadding(dp(14), dp(6), dp(14), dp(6));
+        Drawable d = icon(res, primary ? pal.onAccent : 0xFFFFFFFF, 20);
+        if (d != null) {
+            b.setCompoundDrawablesRelative(d, null, null, null);
+            b.setCompoundDrawablePadding(dp(6));
+        }
+        b.setFocusable(true);
+        b.setClickable(true);
+        b.setOnClickListener(w -> click.run());
+        if (label.isEmpty()) { b.setPadding(dp(12), dp(6), dp(12), dp(6)); }
+        return b;
     }
 
     private LinearLayout row() {
@@ -432,12 +523,16 @@ public class MainActivity extends Activity implements LocationListener {
     }
 
     // ------------------------------------------------------------------ render
+    private void clearViewRefs() {
+        timeViews.clear(); dateViews.clear(); ampmViews.clear(); hijriViews.clear();
+        speedViews.clear(); gpsViews.clear(); factoryScrollView = null;
+    }
+
     private void render() {
         day = computeDay();
         pal = spec.palette(day);
         computeScale();
-        timeViews.clear(); dateViews.clear();
-        speedView = null; gpsView = null; factoryScrollView = null;
+        clearViewRefs();
 
         Window w = getWindow();
         w.setStatusBarColor(pal.bg1);
@@ -464,31 +559,37 @@ public class MainActivity extends Activity implements LocationListener {
     // ------------------------------------------------------------------ home
     private View buildHome() {
         LinearLayout root = column();
-        root.setPadding(dp(10), dp(6), dp(10), dp(6));
-        List<String> cards = spec.visibleCards();
-        if (cards.isEmpty()) cards = Collections.singletonList(ThemeSpec.NAV);
+        root.setPadding(dp(10), dp(4), dp(10), dp(6));
+        List<String> cards = new ArrayList<>(spec.visibleCards());
+        if (spec.economy) cards.remove(ThemeSpec.MAP); // economy: no live map, saves GPU and data
+        if (cards.isEmpty()) cards = new ArrayList<>(Collections.singletonList(ThemeSpec.NAV));
         boolean land = landscape();
 
-        // Header: logo · car name · status · clock
+        // Header: logo · car name · GPS state · (time when no clock card)
         LinearLayout bar = row();
         if (logo != null) {
             ImageView iv = new ImageView(this);
             iv.setImageBitmap(logo);
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
             iv.setContentDescription("شعار السيارة");
-            bar.addView(iv, new LinearLayout.LayoutParams(dp(44), dp(44)));
+            bar.addView(iv, new LinearLayout.LayoutParams(dp(40), dp(40)));
         }
-        TextView brand = text(prefs.getString("car", "PHANTOM DRIVE"), 20, pal.accent);
-        brand.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        TextView brand = text(prefs.getString("car", "PHANTOM DRIVE"), 18, pal.fg);
+        brand.setTypeface(MEDIUM);
+        brand.setLetterSpacing(0.04f);
         brand.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         bar.addView(brand, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        TextView mode = text(day ? "☀ نهاري" : "☾ ليلي", 13, pal.muted);
-        bar.addView(mode);
+        TextView gpsChip = text(gpsStateText(), 12, pal.muted);
+        gpsViews.add(gpsChip);
+        bar.addView(gpsChip);
         if (!cards.contains(ThemeSpec.CLOCK)) {
             TextView clock = text("—", 20, pal.fg);
-            clock.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            clock.setTypeface(MEDIUM);
             timeViews.add(clock);
             bar.addView(clock);
+            TextView ap = text("", 13, pal.muted);
+            ampmViews.add(ap);
+            bar.addView(ap);
         }
         add(root, bar);
 
@@ -497,11 +598,11 @@ public class MainActivity extends Activity implements LocationListener {
 
         // Dock — always visible so settings and apps are never lost.
         LinearLayout dock = buttonRow(
-                button("التطبيقات", false, () -> chooseApp("", "التطبيقات المثبتة", true)),
-                button("الهاتف", false, this::phone),
-                button(splitEnabled() && !isSplitHost() ? "الخريطة ◧" : "الخرائط", true, () -> openMaps("", false)),
-                button("مصنع الثيمات", false, this::openFactory),
-                button("الإعدادات", false, this::settings));
+                tile(R.drawable.ic_apps, "التطبيقات", false, () -> chooseApp("", "التطبيقات المثبتة", true)),
+                tile(R.drawable.ic_phone, "الهاتف", false, this::phone),
+                tile(R.drawable.ic_navigation, "الملاحة", true, () -> openMaps("", false)),
+                tile(R.drawable.ic_palette, "الثيمات", false, this::openFactory),
+                tile(R.drawable.ic_settings, "الإعدادات", false, this::settings));
         add(root, dock);
         return root;
     }
@@ -524,7 +625,7 @@ public class MainActivity extends Activity implements LocationListener {
                 }
             } else {
                 for (int k = 0; k < ids.size(); k++)
-                    add(col, card(ids.get(k), k == 0 && L == ThemeSpec.Layout.MAP_FIRST, false, false));
+                    add(col, card(ids.get(k), k == 0 && (L == ThemeSpec.Layout.MAP_FIRST || L == ThemeSpec.Layout.PRO), false, false));
             }
             ScrollView sc = new ScrollView(this);
             sc.addView(col);
@@ -532,6 +633,23 @@ public class MainActivity extends Activity implements LocationListener {
         }
         LinearLayout area;
         switch (L) {
+            case PRO: {
+                // Hero map (or first card) + a slim information column.
+                area = row();
+                String hero = ids.contains(ThemeSpec.MAP) ? ThemeSpec.MAP : ids.get(0);
+                weighted(area, card(hero, true, false, true), 1.85f);
+                List<String> rest = new ArrayList<>(ids);
+                rest.remove(hero);
+                if (!rest.isEmpty()) {
+                    LinearLayout side = column();
+                    for (int k = 0; k < rest.size() && k < 3; k++) {
+                        String id = rest.get(k);
+                        weighted(side, card(id, false, true, true), ThemeSpec.CLOCK.equals(id) ? 1.15f : 1f);
+                    }
+                    weighted(area, side, 1);
+                }
+                return area;
+            }
             case MAP_FIRST: {
                 area = column();
                 weighted(area, card(ids.get(0), true, false, true), 1.7f);
@@ -588,9 +706,14 @@ public class MainActivity extends Activity implements LocationListener {
 
     /** A card is a scroll-safe panel so content never clips on 1024x600 screens. */
     private View card(String id, boolean big, boolean compact, boolean fill) {
+        if (ThemeSpec.MAP.equals(id)) {
+            View m = mapCard(big);
+            if (m != null) return m;
+            id = ThemeSpec.NAV; // map unavailable on this unit: show navigation controls instead
+        }
         LinearLayout c = column();
         c.setGravity(Gravity.CENTER_VERTICAL);
-        c.setPadding(dp(10), dp(8), dp(10), dp(8));
+        c.setPadding(dp(12), dp(8), dp(12), dp(8));
         switch (id) {
             case ThemeSpec.NAV: navCard(c, big, compact); break;
             case ThemeSpec.SPEED: speedCard(c, big, compact); break;
@@ -603,47 +726,120 @@ public class MainActivity extends Activity implements LocationListener {
         ScrollView sc = new ScrollView(this);
         sc.setFillViewport(fill);
         sc.setVerticalScrollBarEnabled(false);
-        sc.setBackground(shape(fill2, minimal ? 0 : (big ? pal.stroke : ThemeSpec.Colors.withAlpha(pal.stroke, 0x30)), spec.radius));
+        sc.setBackground(shape(fill2, minimal ? 0 : ThemeSpec.Colors.withAlpha(pal.stroke, 0x30), spec.radius));
         sc.addView(c, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return sc;
     }
 
     private TextView title(String s) {
-        TextView t = text(s, 18, pal.accent);
-        t.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        TextView t = text(s, 14, pal.muted);
+        t.setTypeface(MEDIUM);
+        t.setLetterSpacing(0.06f);
+        t.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         return t;
     }
 
+    private FrameLayout.LayoutParams at(int gravity, int w, int h, int margin) {
+        FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(w, h, gravity);
+        p.setMargins(margin, margin, margin, margin);
+        return p;
+    }
+
+    /** Live map with driving overlays: speed, follow/zoom, and one-tap destinations. */
+    private View mapCard(boolean big) {
+        if (liveMap == null || spec.economy) return null;
+        View mv = liveMap.obtain(!day);
+        if (mv == null) return null;
+        FrameLayout f = new FrameLayout(this);
+        f.setBackground(shape(pal.panel, ThemeSpec.Colors.withAlpha(pal.stroke, 0x30), spec.radius));
+        f.setClipToOutline(true);
+        f.setMinimumHeight(dp(340));
+        f.addView(mv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        int wrap = ViewGroup.LayoutParams.WRAP_CONTENT;
+
+        // Speed bubble (top-start)
+        LinearLayout sp = column();
+        sp.setGravity(Gravity.CENTER);
+        sp.setBackground(shape(0xD90B1220, 0, 18));
+        sp.setPadding(dp(14), dp(6), dp(14), dp(8));
+        TextView speed = text("—", 40, 0xFFFFFFFF);
+        speed.setTypeface(LIGHT);
+        speedViews.add(speed);
+        sp.addView(speed);
+        TextView unit = text("كم/س", 12, 0xB3FFFFFF);
+        unit.setPadding(0, 0, 0, 0);
+        sp.addView(unit);
+        f.addView(sp, at(Gravity.TOP | Gravity.START, wrap, wrap, dp(10)));
+
+        // Map controls (top-end)
+        LinearLayout ctl = column();
+        ctl.addView(pill(R.drawable.ic_my_location, "", false, () -> liveMap.recenter()));
+        View gap1 = new View(this); ctl.addView(gap1, new LinearLayout.LayoutParams(1, dp(6)));
+        ctl.addView(pill(R.drawable.ic_add, "", false, () -> liveMap.zoom(true)));
+        View gap2 = new View(this); ctl.addView(gap2, new LinearLayout.LayoutParams(1, dp(6)));
+        ctl.addView(pill(R.drawable.ic_remove, "", false, () -> liveMap.zoom(false)));
+        f.addView(ctl, at(Gravity.TOP | Gravity.END, wrap, wrap, dp(10)));
+
+        if (!hasGpsPermission()) {
+            f.addView(pill(R.drawable.ic_my_location, "تفعيل الموقع لعرض مكانك", true, this::requestGps),
+                    at(Gravity.CENTER, wrap, wrap, dp(10)));
+        }
+
+        // Destinations (bottom)
+        LinearLayout bottom = row();
+        final String[] sug = suggestion();
+        List<TextView> pills = new ArrayList<>();
+        if (sug != null) pills.add(pill(R.drawable.ic_star, sug[0], true, () -> navigateTo(sug[0], sug[1])));
+        pills.add(pill(R.drawable.ic_search, big ? "وجهة" : "", false, () -> ask("الوجهة (عنوان أو إحداثيات)", "", s -> navigateTo(null, s))));
+        pills.add(pill(R.drawable.ic_mic, big ? "صوت" : "", false, this::voice));
+        pills.add(pill(R.drawable.ic_home, big ? "المنزل" : "", false, () -> savedPlace("home", "المنزل")));
+        pills.add(pill(R.drawable.ic_work, big ? "العمل" : "", false, () -> savedPlace("work", "العمل")));
+        if (big) pills.add(pill(R.drawable.ic_fuel, "", false, () -> openMaps("محطات وقود", false)));
+        for (TextView t : pills) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(wrap, wrap);
+            lp.setMarginEnd(dp(6));
+            bottom.addView(t, lp);
+        }
+        android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        hs.addView(bottom);
+        f.addView(hs, at(Gravity.BOTTOM | Gravity.START, wrap, wrap, dp(10)));
+        return f;
+    }
+
     private void navCard(LinearLayout c, boolean big, boolean compact) {
-        add(c, title("الملاحة • Google Maps"));
+        add(c, title("الملاحة • " + navAppShortName()));
         final String[] sug = suggestion();
         if (sug != null) {
-            TextView sb = button("★ " + sug[0] + " — انطلق", true, () -> navigateTo(sug[0], sug[1]));
-            if (big) sb.setMinHeight(dp(64));
+            TextView sb = button(sug[0] + " — انطلق", true, () -> navigateTo(sug[0], sug[1]));
+            Drawable st = icon(R.drawable.ic_star, pal.onAccent, 20);
+            if (st != null) { sb.setCompoundDrawablesRelative(st, null, null, null); sb.setCompoundDrawablePadding(dp(6)); }
+            if (big) sb.setMinHeight(dp(60));
             add(c, sb);
         }
-        TextView open = button(big ? "فتح Google Maps ↗" : "Google Maps ↗", sug == null, () -> openMaps("", false));
-        if (big && sug == null) open.setMinHeight(dp(64));
+        TextView open = button("فتح " + navAppShortName(), sug == null, () -> openMaps("", false));
+        if (big && sug == null) open.setMinHeight(dp(60));
         add(c, open);
         add(c, buttonRow(
-                button("المنزل", false, () -> savedPlace("home", "المنزل")),
-                button("العمل", false, () -> savedPlace("work", "العمل"))));
-        add(c, buttonRow(
-                button("بحث عن وجهة", false, () -> ask("الوجهة (عنوان أو إحداثيات)", "", s -> navigateTo(null, s))),
-                button("بحث صوتي 🎤", false, this::voice)));
+                tile(R.drawable.ic_home, "المنزل", false, () -> savedPlace("home", "المنزل")),
+                tile(R.drawable.ic_work, "العمل", false, () -> savedPlace("work", "العمل")),
+                tile(R.drawable.ic_search, "بحث", false, () -> ask("الوجهة (عنوان أو إحداثيات)", "", s -> navigateTo(null, s)))));
         if (!compact) add(c, buttonRow(
-                button("محطات الوقود", false, () -> openMaps("محطات وقود", false)),
-                button("موقفي", false, this::parkingMenu)));
+                tile(R.drawable.ic_mic, "صوت", false, this::voice),
+                tile(R.drawable.ic_fuel, "وقود", false, () -> openMaps("محطات وقود", false)),
+                tile(R.drawable.ic_parking, "موقفي", false, this::parkingMenu)));
     }
 
     private void speedCard(LinearLayout c, boolean big, boolean compact) {
         add(c, title("السرعة"));
-        speedView = text("—", big ? 84 : compact ? 46 : 60, pal.fg);
-        speedView.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        add(c, speedView);
-        add(c, text("كم/س • من GPS الجهاز", 13, pal.muted));
-        gpsView = text(gpsStateText(), 13, pal.muted);
-        add(c, gpsView);
+        TextView sv = text("—", big ? 96 : compact ? 52 : 68, pal.fg);
+        sv.setTypeface(LIGHT);
+        speedViews.add(sv);
+        add(c, sv);
+        add(c, text("كم/س", 13, pal.muted));
+        TextView gv = text(gpsStateText(), 12, pal.muted);
+        gpsViews.add(gv);
+        add(c, gv);
         if (!hasGpsPermission()) add(c, button("تفعيل قراءة الموقع", false, this::requestGps));
         else if (!providerEnabled()) add(c, button("تشغيل الموقع", false, () -> system(Settings.ACTION_LOCATION_SOURCE_SETTINGS)));
     }
@@ -651,19 +847,19 @@ public class MainActivity extends Activity implements LocationListener {
     private void mediaCard(LinearLayout c, boolean compact) {
         add(c, title("الوسائط"));
         add(c, buttonRow(
-                button("⏮", false, () -> mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)),
-                button("⏯", true, () -> mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)),
-                button("⏭", false, () -> mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT))));
+                tile(R.drawable.ic_prev, "", false, () -> mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)),
+                tile(R.drawable.ic_play, "", true, () -> mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)),
+                tile(R.drawable.ic_next, "", false, () -> mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT))));
         add(c, buttonRow(
-                button("🔉", false, () -> volume(AudioManager.ADJUST_LOWER)),
-                button("🔊", false, () -> volume(AudioManager.ADJUST_RAISE))));
-        if (!compact) add(c, button("فتح مشغل الموسيقى", false, () -> chooseApp("music", "اختر مشغل الموسيقى", false)));
+                tile(R.drawable.ic_vol_down, "", false, () -> volume(AudioManager.ADJUST_LOWER)),
+                tile(R.drawable.ic_vol_up, "", false, () -> volume(AudioManager.ADJUST_RAISE)),
+                tile(R.drawable.ic_apps, compact ? "" : "المشغّل", false, () -> chooseApp("music", "اختر مشغل الموسيقى", false))));
     }
 
     private void favCard(LinearLayout c, boolean compact) {
         add(c, title("المفضلة"));
         List<Favorites.Item> favs = Favorites.parse(prefs.getString("favs", ""));
-        if (favs.isEmpty()) add(c, text("أضف وجهاتك المتكررة للوصول بلمسة واحدة", 14, pal.muted));
+        if (favs.isEmpty()) add(c, text("أضف وجهاتك المتكررة للوصول بلمسة واحدة", 13, pal.muted));
         int max = compact ? 2 : 4;
         for (int k = 0; k < favs.size() && k < max; k += 2) {
             final Favorites.Item a = favs.get(k);
@@ -677,23 +873,35 @@ public class MainActivity extends Activity implements LocationListener {
     }
 
     private void clockCard(LinearLayout c, boolean big) {
-        TextView t = text("—", big ? 96 : 56, pal.fg);
-        t.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        LinearLayout tr = row();
+        tr.setGravity(Gravity.CENTER);
+        TextView t = text("—", big ? 104 : 64, pal.fg);
+        t.setTypeface(LIGHT);
+        t.setTextDirection(View.TEXT_DIRECTION_LTR);
         timeViews.add(t);
-        add(c, t);
-        TextView d = text("", 17, pal.muted);
+        TextView ap = text("", big ? 26 : 18, pal.accent);
+        ap.setTypeface(MEDIUM);
+        ampmViews.add(ap);
+        tr.addView(t);
+        tr.addView(ap);
+        add(c, tr);
+        TextView d = text("", 16, pal.fg);
+        d.setTypeface(MEDIUM);
         dateViews.add(d);
         add(c, d);
+        TextView hj = text("", 14, pal.muted);
+        hijriViews.add(hj);
+        add(c, hj);
         Calendar cal = Calendar.getInstance();
         double[] rs = riseSet(cal);
-        String sun = rs == null ? "الشروق/الغروب: يُحسب بعد أول قراءة GPS" :
-                "الشروق " + hm(rs[0]) + " • الغروب " + hm(rs[1]);
-        add(c, text(sun, 13, pal.muted));
+        if (rs != null) add(c, text("الشروق " + hm12(rs[0]) + "   •   الغروب " + hm12(rs[1]), 12, pal.muted));
     }
 
-    private static String hm(double h) {
+    private String hm12(double h) {
         int m = (int) Math.round(h * 60) % (24 * 60);
-        return String.format(Locale.ROOT, "%02d:%02d", m / 60, m % 60);
+        int hh = m / 60, mm = m % 60;
+        if (prefs.getBoolean("clock24", false)) return String.format(Locale.ROOT, "%02d:%02d", hh, mm);
+        return String.format(Locale.ROOT, "%d:%02d %s", hh % 12 == 0 ? 12 : hh % 12, mm, hh < 12 ? "ص" : "م");
     }
 
     // ------------------------------------------------------------------ navigation
@@ -775,9 +983,38 @@ public class MainActivity extends Activity implements LocationListener {
         openMapsDirect(q, navigate);
     }
 
-    private boolean mapsInstalled() {
-        try { return getPackageManager().getApplicationInfo(NavQuery.MAPS_PACKAGE, 0).enabled; }
+    private boolean installed(String pkg) {
+        try { return getPackageManager().getApplicationInfo(pkg, 0).enabled; }
         catch (Exception e) { return false; }
+    }
+
+    /** Chosen navigation app; defaults to the first one installed (Google Maps, Organic Maps, Waze). */
+    private String navPackage() {
+        String p = prefs.getString("navApp", "");
+        if (!p.isEmpty()) return p;
+        for (String c : NavQuery.APP_PACKAGES) if (installed(c)) return c;
+        return NavQuery.MAPS_PACKAGE;
+    }
+
+    private String navAppShortName() {
+        String p = navPackage();
+        return NavQuery.ORGANIC_PACKAGE.equals(p) ? "Organic Maps" : NavQuery.WAZE_PACKAGE.equals(p) ? "Waze" : "Google Maps";
+    }
+
+    private void navAppMenu() {
+        final String[] items = new String[NavQuery.APP_PACKAGES.length];
+        int cur = 0;
+        for (int k = 0; k < items.length; k++) {
+            items[k] = NavQuery.APP_NAMES[k] + (installed(NavQuery.APP_PACKAGES[k]) ? "" : " — غير مثبت");
+            if (NavQuery.APP_PACKAGES[k].equals(navPackage())) cur = k;
+        }
+        showRtl(dialog().setTitle("تطبيق الملاحة").setSingleChoiceItems(items, cur, (d, j) -> {
+            String pkg = NavQuery.APP_PACKAGES[j];
+            prefs.edit().putString("navApp", pkg).apply();
+            d.dismiss();
+            if (!installed(pkg)) mapsMissing("", false);
+            render();
+        }));
     }
 
     private void logMaps(String s) {
@@ -786,11 +1023,16 @@ public class MainActivity extends Activity implements LocationListener {
 
     private void openMapsDirect(String q, boolean navigate) {
         boolean empty = q == null || q.trim().isEmpty();
-        if (!mapsInstalled()) { logMaps("Maps not installed/disabled"); mapsMissing(empty ? "" : q, navigate); return; }
+        final String pkg = navPackage();
+        if (!installed(pkg)) { logMaps(pkg + " not installed/disabled"); mapsMissing(empty ? "" : q, navigate); return; }
         Intent i;
         if (empty) {
-            i = getPackageManager().getLaunchIntentForPackage(NavQuery.MAPS_PACKAGE);
-            if (i == null) i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(NavQuery.MAPS_PACKAGE);
+            i = getPackageManager().getLaunchIntentForPackage(pkg);
+            if (i == null) i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        } else if (!NavQuery.MAPS_PACKAGE.equals(pkg)) {
+            i = new Intent(Intent.ACTION_VIEW, Uri.parse(NavQuery.appUri(pkg, q, navigate, "")));
+            i.setPackage(pkg);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         } else {
             i = new Intent(Intent.ACTION_VIEW, Uri.parse(navigate ? NavQuery.navigationUri(q, prefs.getString("avoid", "")) : NavQuery.searchUri(q)));
@@ -999,6 +1241,8 @@ public class MainActivity extends Activity implements LocationListener {
                 "فتح الخريطة المقسومة تلقائياً عند التشغيل: " + (prefs.getBoolean("autoSplit", false) ? "مفعّل" : "متوقف"),
                 "مسرّع الخرائط (فحص السرعة وإصلاحها)",
                 "تفضيلات المسار (تجنب الرسوم / الطرق السريعة)",
+                "تطبيق الملاحة: " + navAppShortName(),
+                "نظام الساعة: " + (prefs.getBoolean("clock24", false) ? "24 ساعة" : "12 ساعة"),
                 "حول PHANTOM DRIVE"};
         showRtl(dialog().setTitle("الإعدادات • PHANTOM").setItems(items, (d, j) -> {
             switch (j) {
@@ -1029,6 +1273,8 @@ public class MainActivity extends Activity implements LocationListener {
                     break;
                 case 14: mapsAccelerator(); break;
                 case 15: routeOptions(); break;
+                case 16: navAppMenu(); break;
+                case 17: prefs.edit().putBoolean("clock24", !prefs.getBoolean("clock24", false)).apply(); render(); break;
                 default: about();
             }
         }));
@@ -1045,11 +1291,13 @@ public class MainActivity extends Activity implements LocationListener {
     }
 
     private void mapsMissing(final String q, final boolean navigate) {
-        showRtl(dialog().setTitle("Google Maps غير متوفر").setMessage(
-                "تطبيق Google Maps غير مثبت أو معطّل في هذه الشاشة.\n\nثبّته أو فعّله من المتجر، أو افتح الخرائط في المتصفح مؤقتاً.")
+        final String pkg = navPackage();
+        final String name = navAppShortName();
+        showRtl(dialog().setTitle(name + " غير متوفر").setMessage(
+                "تطبيق " + name + " غير مثبت أو معطّل في هذه الشاشة.\n\nثبّته من المتجر، أو اختر تطبيق ملاحة آخر من الإعدادات، أو افتح الخرائط في المتصفح مؤقتاً.")
                 .setPositiveButton("المتجر", (d, w) -> {
-                    if (!tryStart(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + NavQuery.MAPS_PACKAGE))))
-                        tryStart(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + NavQuery.MAPS_PACKAGE)));
+                    if (!tryStart(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + pkg))))
+                        tryStart(new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=" + pkg)));
                 })
                 .setNeutralButton("المتصفح", (d, w) -> {
                     if (!tryStart(new Intent(Intent.ACTION_VIEW, Uri.parse(NavQuery.webUrl(q, navigate))))) toast("لا يوجد متصفح");
@@ -1535,17 +1783,18 @@ public class MainActivity extends Activity implements LocationListener {
                     .putString("lng", String.format(Locale.ROOT, "%.2f", l.getLongitude())).apply();
         }
         updateSpeed();
+        if (liveMap != null) liveMap.update(l);
     }
 
     private void updateSpeed() {
         if (last == null || SystemClock.elapsedRealtime() - lastFix > STALE_MS) return;
         setSpeedText(last.hasSpeed() ? String.valueOf(Math.round(last.getSpeed() * 3.6f)) : "—");
-        setGpsText("GPS • دقة " + Math.round(last.getAccuracy()) + " م");
+        setGpsText("GPS ● " + Math.round(last.getAccuracy()) + " م");
     }
 
-    private void setSpeedText(String s) { if (speedView != null) speedView.setText(s); }
+    private void setSpeedText(String s) { for (TextView v : speedViews) v.setText(s); }
 
-    private void setGpsText(String s) { if (gpsView != null) gpsView.setText(s); }
+    private void setGpsText(String s) { for (TextView v : gpsViews) v.setText(s); }
 
     @Override public void onProviderEnabled(String p) { setGpsText("GPS • انتظار قراءة حديثة"); }
 

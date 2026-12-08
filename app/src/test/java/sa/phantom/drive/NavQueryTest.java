@@ -58,4 +58,13 @@ public class NavQueryTest {
         assertEquals(0, Favorites.parse("{corrupt").size());
         assertEquals(0, Favorites.parse(null).size());
     }
+
+    @Test public void otherNavigationApps() {
+        assertEquals("https://waze.com/ul?ll=24.700000,46.600000&navigate=yes",
+                NavQuery.appUri(NavQuery.WAZE_PACKAGE, "24.7,46.6", true, ""));
+        assertTrue(NavQuery.appUri(NavQuery.WAZE_PACKAGE, "مكة", false, "").startsWith("https://waze.com/ul?q=%D9%85"));
+        assertEquals("geo:24.700000,46.600000?q=24.700000,46.600000",
+                NavQuery.appUri(NavQuery.ORGANIC_PACKAGE, "24.7,46.6", true, ""));
+        assertTrue(NavQuery.appUri(NavQuery.MAPS_PACKAGE, "24.7,46.6", true, "t").endsWith("&avoid=t"));
+    }
 }

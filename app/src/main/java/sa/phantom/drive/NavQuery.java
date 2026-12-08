@@ -75,6 +75,26 @@ public final class NavQuery {
         return "geo:0,0?q=" + encode(q.trim());
     }
 
+    // ------------------------------------------------------------------ other navigation apps
+    public static final String ORGANIC_PACKAGE = "app.organicmaps", WAZE_PACKAGE = "com.waze";
+    public static final String[] APP_PACKAGES = {MAPS_PACKAGE, ORGANIC_PACKAGE, WAZE_PACKAGE};
+    public static final String[] APP_NAMES = {"Google Maps", "Organic Maps (خفيف ودون إنترنت)", "Waze"};
+
+    /**
+     * URI to hand a destination to the chosen navigation app.
+     * Organic Maps and most offline navigators understand standard geo: URIs;
+     * Waze uses its documented waze.com/ul deep link.
+     */
+    public static String appUri(String pkg, String q, boolean navigate, String avoid) {
+        if (MAPS_PACKAGE.equals(pkg)) return navigate ? navigationUri(q, avoid) : searchUri(q);
+        if (WAZE_PACKAGE.equals(pkg)) {
+            double[] c = coords(q);
+            String base = "https://waze.com/ul?" + (c != null ? "ll=" + fmt(c[0]) + "," + fmt(c[1]) : "q=" + encode(q.trim()));
+            return base + (navigate ? "&navigate=yes" : "");
+        }
+        return searchUri(q);
+    }
+
     /** Browser fallback when Google Maps isn't installed. */
     public static String webUrl(String q, boolean navigate) {
         if (q == null || q.trim().isEmpty()) return "https://www.google.com/maps";

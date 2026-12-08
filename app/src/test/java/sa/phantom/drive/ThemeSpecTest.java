@@ -25,7 +25,7 @@ public class ThemeSpecTest {
         assertEquals(EnumSet.allOf(ThemeSpec.Layout.class), layouts);
         assertTrue(names.containsAll(java.util.Arrays.asList("PHANTOM", "MAP FIRST", "DESERT")));
         assertEquals(ThemeSpec.Layout.MAP_FIRST, find(ps, "MAP FIRST").layout);
-        assertEquals(ThemeSpec.Layout.SPLIT, find(ps, "PHANTOM").layout);
+        assertEquals(ThemeSpec.Layout.PRO, find(ps, "PHANTOM").layout);
     }
 
     private static ThemeSpec find(List<ThemeSpec> ps, String n) {
@@ -54,14 +54,14 @@ public class ThemeSpecTest {
 
     @Test public void importClampsAndSanitises() {
         ThemeSpec r = ThemeSpec.fromJson("{\"name\":\"X\\u0000Y\",\"radius\":999,\"size\":-5,\"angle\":100,"
-                + "\"order\":[\"evil\",\"media\",\"media\",\"nav\"],\"hidden\":[\"nav\",\"speed\",\"media\",\"favs\",\"clock\"],\"unknown\":{\"a\":1}}");
+                + "\"order\":[\"evil\",\"media\",\"media\",\"nav\"],\"hidden\":[\"map\",\"nav\",\"speed\",\"media\",\"favs\",\"clock\"],\"unknown\":{\"a\":1}}");
         assertEquals("XY", r.name);
         assertEquals(32, r.radius);
         assertEquals(0, r.size);
         assertEquals(90, r.angle);
         assertEquals(ThemeSpec.MEDIA, r.order.get(0));
         assertEquals(ThemeSpec.NAV, r.order.get(1));
-        assertEquals(5, r.order.size());
+        assertEquals(ThemeSpec.CARDS.size(), r.order.size());
         assertFalse("nav must stay visible when everything is hidden", r.hidden.contains(ThemeSpec.NAV));
         assertEquals(1, r.visibleCards().size());
     }
