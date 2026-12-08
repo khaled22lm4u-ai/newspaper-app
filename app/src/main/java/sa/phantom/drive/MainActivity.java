@@ -76,7 +76,12 @@ public class MainActivity extends Activity implements LocationListener {
     private ThemeSpec.Palette pal;
     private boolean day;
     private float ui = 1f;
-    private boolean inFactory, inHub, inDrawer;
+    private boolean inFactory, inHub, inDrawer, inJournal, inDiag;
+    private final TripSegmenter segmenter = new TripSegmenter();
+    private JournalStore journal;
+    private List<TripSegmenter.Trip> journalRows = new ArrayList<>();
+    private long appStartedAt = SystemClock.elapsedRealtime();
+    private static boolean crashHandlerInstalled;
     private boolean mapFailToastShown;
     private int factoryScroll;
 
@@ -117,6 +122,7 @@ public class MainActivity extends Activity implements LocationListener {
         lm = (LocationManager) getSystemService(LOCATION_SERVICE);
         spec = loadSpec();
         loadLogo();
+        installCrashLog();
         if (prefs.contains("clusterStyle")) { // 0.8.0 stored the cluster look outside the theme
             spec.cluster = Math.max(0, Math.min(2, prefs.getInt("clusterStyle", 0)));
             prefs.edit().remove("clusterStyle").putString("spec", spec.toJson()).apply();
@@ -207,6 +213,8 @@ public class MainActivity extends Activity implements LocationListener {
         liveMap.onStop();
         media.stop();
         h.removeCallbacks(mediaTick);
+        TripSegmenter.Trip partial = segmenter.flush(System.currentTimeMillis());
+        if (partial != null) onTripFinished(partial);
         prefs.edit().putString("trip", trip.toJson()).apply();
         if (!isChangingConfigurations()) {
             released = true;
@@ -259,13 +267,13 @@ public class MainActivity extends Activity implements LocationListener {
         super.onNewIntent(i);
         setIntent(i);
         // HOME pressed while already in front: always return to the main dashboard.
-        if (inFactory || inHub || inDrawer) { inFactory = false; inHub = false; inDrawer = false; render(); }
+        if (inSubScreen()) { closeSubScreens(); render(); }
         if (isSplitHost()) handleSplitIntent(i);
     }
 
     @Override
     public void onBackPressed() {
-        if (inFactory || inHub || inDrawer) { inFactory = false; inHub = false; inDrawer = false; render(); return; }
+        if (inSubScreen()) { closeSubScreens(); render(); return; }
         // The split dashboard closes normally; the HOME screen ignores Back (avoids a black screen).
         if (isSplitHost()) finish();
     }
@@ -347,6 +355,7 @@ public class MainActivity extends Activity implements LocationListener {
                 setGpsText(gpsRunning ? "GPS • لا توجد إشارة حديثة" : gpsStateText());
             }
             refreshLockUi();
+            feedSegmenter();
             if (gpsRunning) h.postDelayed(this, 4_000);
         }
     };
@@ -667,7 +676,8 @@ public class MainActivity extends Activity implements LocationListener {
         outer.setBackground(bg);
         outer.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
 
-        View content = inFactory ? buildFactory() : inHub ? buildHub() : inDrawer ? buildDrawer() : buildHome();
+        View content = inFactory ? buildFactory() : inHub ? buildHub() : inDrawer ? buildDrawer()
+                : inJournal ? buildJournal() : inDiag ? buildDiag() : buildHome();
         outer.addView(content, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(outer);
         if (animateNext && perf().motion) {
@@ -677,7 +687,7 @@ public class MainActivity extends Activity implements LocationListener {
         animateNext = false;
         updateClock();
         updateSpeed();
-        if (!inFactory && !inHub && !inDrawer) onMediaChanged();
+        if (!inSubScreen()) onMediaChanged();
     }
 
     // ------------------------------------------------------------------ home
@@ -1252,8 +1262,8 @@ public class MainActivity extends Activity implements LocationListener {
             case HOME: reply("إلى المنزل"); savedPlace("home", "المنزل"); break;
             case WORK: reply("إلى العمل"); savedPlace("work", "العمل"); break;
             case PARKING: {
-                String p = prefs.getString("parking", "");
-                if (p.isEmpty()) toast("لا يوجد موقع وقوف محفوظ"); else openMaps(p, true);
+                ParkingSpot ps = ParkingSpot.parse(prefs.getString("parking", ""));
+                if (ps == null) toast("لا يوجد موقع وقوف محفوظ"); else { reply("إلى سيارتك"); openMaps(ps.query(), true); }
                 break;
             }
             case FUEL: reply("أقرب محطات الوقود"); openMaps("محطات وقود", false); break;
@@ -1395,21 +1405,291 @@ public class MainActivity extends Activity implements LocationListener {
         }
     }
 
+    // ------------------------------------------------------------------ parking memory
     private void parkingMenu() {
-        showRtl(dialog().setTitle("موقع الوقوف").setItems(new String[]{"حفظ الموقع الحالي", "الملاحة إلى الموقع المحفوظ"}, (d, j) -> {
-            if (j == 0) {
-                if (blockedWhileMoving()) return;
-                if (last == null || SystemClock.elapsedRealtime() - lastFix > STALE_MS || last.getAccuracy() > 50) {
-                    toast("انتظر إشارة GPS حديثة بدقة أفضل من 50 م");
-                    return;
-                }
-                prefs.edit().putString("parking", coordsOf(last)).apply();
-                toast("تم حفظ موقع الوقوف محلياً");
-            } else {
-                String p = prefs.getString("parking", "");
-                if (p.isEmpty()) toast("لا يوجد موقع محفوظ"); else openMaps(p, true);
+        final ParkingSpot ps = ParkingSpot.parse(prefs.getString("parking", ""));
+        List<String> items = new ArrayList<>();
+        items.add("حفظ موقعي الآن");
+        if (ps != null) {
+            items.add("الملاحة إلى سيارتي");
+            if (perf().liveMap) items.add("عرض السيارة على الخريطة");
+            items.add(ps.note.isEmpty() ? "إضافة ملاحظة (الدور، رقم العمود…)" : "تعديل الملاحظة");
+            items.add("حذف الموقع المحفوظ");
+        }
+        items.add("الحفظ التلقائي عند التوقف: " + (prefs.getBoolean("autoPark", false) ? "مفعّل" : "متوقف"));
+        String msg = ps == null ? "لا يوجد موقع محفوظ."
+                : (ps.auto ? "حُفظ تلقائياً " : "حُفظ ") + ParkingSpot.ago(ps.time, System.currentTimeMillis())
+                + (ps.accuracy > 0 ? " • دقة " + Math.round(ps.accuracy) + " م" : "") + (ps.note.isEmpty() ? "" : "\n" + ps.note);
+        final String[] arr = items.toArray(new String[0]);
+        AlertDialog.Builder b = dialog().setTitle("موقف السيارة").setItems(arr, (d, j) -> {
+            String it = arr[j];
+            if (it.startsWith("حفظ موقعي")) saveParking(false);
+            else if (it.startsWith("الملاحة")) openMaps(ps.query(), true);
+            else if (it.startsWith("عرض")) {
+                closeSubScreens(); render();
+                liveMap.showPoint(ps.lat, ps.lng);
+            } else if (it.startsWith("إضافة") || it.startsWith("تعديل"))
+                ask("ملاحظة الموقف", ps.note, n -> prefs.edit().putString("parking", ps.withNote(n).toJson()).apply());
+            else if (it.startsWith("حذف")) { prefs.edit().remove("parking").apply(); toast("حُذف موقع الوقوف"); }
+            else {
+                boolean on = !prefs.getBoolean("autoPark", false);
+                prefs.edit().putBoolean("autoPark", on).apply();
+                toast(on ? "سيُحفظ مكان السيارة تلقائياً بعد 3 دقائق من التوقف إذا كانت الإشارة دقيقة" : "أُوقف الحفظ التلقائي");
             }
-        }));
+        });
+        // AlertDialog cannot show both a message and a list, so the status goes in the title.
+        b.setTitle("موقف السيارة — " + msg.replace("\n", " • "));
+        showRtl(b);
+    }
+
+    private void saveParking(boolean auto) {
+        if (!auto && blockedWhileMoving()) return;
+        if (last == null || SystemClock.elapsedRealtime() - lastFix > STALE_MS || !last.hasAccuracy() || last.getAccuracy() > (auto ? 20 : 50)) {
+            if (!auto) toast("انتظر إشارة GPS حديثة بدقة أفضل من 50 م");
+            return;
+        }
+        ParkingSpot ps = new ParkingSpot(last.getLatitude(), last.getLongitude(), System.currentTimeMillis(), "", last.getAccuracy(), auto);
+        prefs.edit().putString("parking", ps.toJson()).apply();
+        if (auto) return;
+        toast("تم حفظ موقف السيارة محلياً");
+        ask("ملاحظة اختيارية (الدور، رقم العمود…)", "", n -> prefs.edit().putString("parking", ps.withNote(n).toJson()).apply());
+    }
+
+    // ------------------------------------------------------------------ trips
+    private void feedSegmenter() {
+        TripSegmenter.Trip t = segmenter.update(safety.state() == SafetyManager.State.MOVING && locked(),
+                System.currentTimeMillis(), trip.km(), trip.movingMs());
+        if (t != null) onTripFinished(t);
+    }
+
+    private void onTripFinished(TripSegmenter.Trip t) {
+        if (!t.partial && prefs.getBoolean("autoPark", false)) saveParking(true);
+        if (!prefs.getBoolean("journalOn", false)) return;
+        final JournalStore j = journal();
+        io.execute(() -> j.add(t));
+    }
+
+    private JournalStore journal() {
+        if (journal == null) journal = new JournalStore(this);
+        return journal;
+    }
+
+    private boolean inSubScreen() { return inFactory || inHub || inDrawer || inJournal || inDiag; }
+
+    private void closeSubScreens() { inFactory = false; inHub = false; inDrawer = false; inJournal = false; inDiag = false; }
+
+    private void openJournal() {
+        if (blockedWhileMoving()) return;
+        final JournalStore j = journal();
+        final long since = System.currentTimeMillis() - 400L * 86_400_000L;
+        io.execute(() -> {
+            final List<TripSegmenter.Trip> rows = j.since(since, 1000);
+            h.post(() -> { journalRows = rows; closeSubScreens(); inJournal = true; animateNext = true; render(); });
+        });
+    }
+
+    private View buildJournal() {
+        LinearLayout root = column();
+        root.setPadding(dp(12), dp(4), dp(12), dp(6));
+        LinearLayout bar = row();
+        TextView t = text("سجل الرحلات", 20, pal.fg);
+        t.setTypeface(MEDIUM);
+        t.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        bar.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        bar.addView(button("رجوع", true, () -> { closeSubScreens(); render(); }), new LinearLayout.LayoutParams(dp(120), ViewGroup.LayoutParams.WRAP_CONTENT));
+        add(root, bar);
+        LinearLayout body = column();
+        boolean on = prefs.getBoolean("journalOn", false);
+        if (!on) add(body, text("السجل متوقف. فعّله ليحفظ ملخص كل رحلة على هذه الشاشة فقط (بلا مسارات أو إحداثيات).", 14, pal.muted));
+        add(body, buttonRow(
+                button(on ? "إيقاف السجل" : "تفعيل السجل", !on, () -> { prefs.edit().putBoolean("journalOn", !prefs.getBoolean("journalOn", false)).apply(); render(); }),
+                button("تصدير CSV", false, this::exportJournal),
+                button("حذف الكل", false, () -> showRtl(dialog().setTitle("حذف سجل الرحلات؟").setMessage("لا يمكن التراجع.")
+                        .setPositiveButton("حذف", (d, w) -> { final JournalStore j = journal(); io.execute(j::clear); journalRows = new ArrayList<>(); render(); })
+                        .setNegativeButton("إلغاء", null)))));
+        java.util.TimeZone tz = java.util.TimeZone.getDefault();
+        long now = System.currentTimeMillis();
+        JournalMath.Totals w = JournalMath.totals(journalRows, JournalMath.weekStart(now, tz));
+        JournalMath.Totals m = JournalMath.totals(journalRows, JournalMath.monthStart(now, tz));
+        add(body, buttonRow(totalsTile("هذا الأسبوع", w), totalsTile("هذا الشهر", m)));
+        add(body, section("آخر الرحلات"));
+        SimpleDateFormat df = new SimpleDateFormat("EEE d MMM", Locale.forLanguageTag("ar-SA-u-nu-latn"));
+        int shown = 0;
+        for (TripSegmenter.Trip x : journalRows) {
+            if (shown++ >= 40) break;
+            String line = df.format(new Date(x.start)) + "  •  " + hm12(clockHours(x.start)) + " – " + hm12(clockHours(x.end))
+                    + "  •  " + String.format(Locale.ROOT, "%.1f كم", x.km) + "  •  " + TripComputer.duration(x.movingMs)
+                    + (x.partial ? "  •  جزئي" : "");
+            TextView r = text(line, 14, pal.fg);
+            r.setGravity(Gravity.START);
+            r.setBackground(shape(ThemeSpec.Colors.withAlpha(pal.fg, 0x0C), 0, 12));
+            r.setPadding(dp(12), dp(10), dp(12), dp(10));
+            add(body, r);
+        }
+        if (journalRows.isEmpty()) add(body, text("لا توجد رحلات مسجلة بعد.", 14, pal.muted));
+        add(body, text("«جزئي»: لم يصل GPS إلى PHANTOM طوال الرحلة (مثلاً أثناء فتح تطبيق ملاحة بملء الشاشة)، فسُجّل الجزء المعروف فقط.", 12, pal.muted));
+        ScrollView sc = new ScrollView(this);
+        sc.addView(body);
+        root.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        return root;
+    }
+
+    private double clockHours(long wall) {
+        Calendar c = Calendar.getInstance();
+        c.setTimeInMillis(wall);
+        return c.get(Calendar.HOUR_OF_DAY) + c.get(Calendar.MINUTE) / 60.0;
+    }
+
+    private TextView totalsTile(String label, JournalMath.Totals t) {
+        double avg = t.avgKmh();
+        TextView v = text(label + "\n" + t.trips + " رحلة  •  " + String.format(Locale.ROOT, "%.0f كم", t.km) + "\n"
+                + TripComputer.duration(t.movingMs) + "  •  متوسط " + (Double.isNaN(avg) ? "—" : Math.round(avg) + " كم/س"), 14, pal.fg);
+        v.setBackground(panelBg(pal.panel, 0));
+        v.setPadding(dp(10), dp(12), dp(10), dp(12));
+        return v;
+    }
+
+    private static final int REQ_CSV = 16, REQ_REPORT = 17;
+    private String pendingExport = "";
+
+    private void exportJournal() {
+        pendingExport = JournalMath.csv(journalRows, java.util.TimeZone.getDefault());
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("text/csv").putExtra(Intent.EXTRA_TITLE, "phantom_trips.csv");
+        try { startActivityForResult(i, REQ_CSV); }
+        catch (ActivityNotFoundException e) { toast("مدير الملفات غير متوفر في هذه الشاشة"); }
+    }
+
+    // ------------------------------------------------------------------ diagnostics
+    private void installCrashLog() {
+        if (crashHandlerInstalled) return;
+        crashHandlerInstalled = true;
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        final File f = new File(getFilesDir(), "errors.log");
+        Thread.setDefaultUncaughtExceptionHandler((th, ex) -> {
+            try {
+                StringBuilder b = new StringBuilder();
+                b.append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(new Date())).append(" ").append(ex).append('\n');
+                StackTraceElement[] st = ex.getStackTrace();
+                for (int k = 0; k < st.length && k < 12; k++) b.append("  at ").append(st[k]).append('\n');
+                String old = f.exists() && f.length() < 40_000 ? readSmallFile(f) : "";
+                try (FileOutputStream o = new FileOutputStream(f)) {
+                    String all = b + old;
+                    o.write(all.substring(0, Math.min(all.length(), 20_000)).getBytes(StandardCharsets.UTF_8));
+                }
+            } catch (Throwable ignored) { }
+            if (prev != null) prev.uncaughtException(th, ex);
+        });
+    }
+
+    private String errorLog() {
+        File f = new File(getFilesDir(), "errors.log");
+        if (!f.exists()) return "";
+        return readSmallFile(f);
+    }
+
+    /** java.nio.file needs API 26; minSdk is 23, so read with plain streams. */
+    private static String readSmallFile(File f) {
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0 && bo.size() < 64_000) bo.write(buf, 0, n);
+            return new String(bo.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Exception e) { return ""; }
+    }
+
+    /** Diagnostic facts; deliberately contains no coordinates, addresses, names or app lists. */
+    private List<String[]> diagFacts() {
+        List<String[]> l = new ArrayList<>();
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        Configuration cf = getResources().getConfiguration();
+        ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+        if (am != null) am.getMemoryInfo(mi);
+        String ver = "?";
+        try { ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception ignored) { }
+        long age = last == null ? -1 : (SystemClock.elapsedRealtime() - lastFix) / 1000;
+        l.add(new String[]{"أندرويد", Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")"});
+        l.add(new String[]{"PHANTOM", ver});
+        l.add(new String[]{"الشاشة", dm.widthPixels + "×" + dm.heightPixels + " px • " + cf.screenWidthDp + "×" + cf.screenHeightDp + " dp • كثافة " + dm.densityDpi + " dpi"});
+        l.add(new String[]{"الذاكرة", String.format(Locale.ROOT, "%.1f GB، المتاح %.1f GB%s", mi.totalMem / 1e9, mi.availMem / 1e9, am != null && am.isLowRamDevice() ? " • قليلة" : "")});
+        l.add(new String[]{"ذاكرة PHANTOM (PSS)", String.format(Locale.ROOT, "%.0f MB", android.os.Debug.getPss() / 1024.0)});
+        l.add(new String[]{"وضع الأداء", perf().ar});
+        l.add(new String[]{"GPS", gpsStateText() + (age >= 0 ? " • آخر قراءة قبل " + age + " ث" : " • لا قراءة بعد")
+                + (last != null && last.hasAccuracy() ? " • دقة " + Math.round(last.getAccuracy()) + " م" : "")});
+        l.add(new String[]{"قفل القيادة", locked() ? "مفعّل (حركة)" : "غير مفعّل"});
+        l.add(new String[]{"الخريطة", !perf().liveMap ? "متوقفة (اقتصادي)" : liveMap.failed() ? "تعذر تشغيل المحرك" : mapFailToastShown ? "فشل تحميل (اتصال؟)" : "تعمل"});
+        l.add(new String[]{"الإنترنت", netState()});
+        l.add(new String[]{"تطبيق الملاحة", navAppShortName() + (installed(navPackage()) ? "" : " — غير مثبت")});
+        l.add(new String[]{"إذن الموقع", hasGpsPermission() ? "ممنوح" : "غير ممنوح"});
+        l.add(new String[]{"إذن الإشعارات (الوسائط)", media.hasAccess() ? "ممنوح" : "غير ممنوح"});
+        l.add(new String[]{"جلسة وسائط", media.available() ? "متصلة (" + media.appName + ")" : "لا توجد"});
+        l.add(new String[]{"التعرف الصوتي", voiceStatus()});
+        l.add(new String[]{"مدة التشغيل", TripComputer.duration(SystemClock.elapsedRealtime() - appStartedAt)});
+        l.add(new String[]{"آخر فتح للخرائط", prefs.getString("mapsLog", "—")});
+        return l;
+    }
+
+    private void openDiag() { closeSubScreens(); inDiag = true; animateNext = true; render(); }
+
+    private View buildDiag() {
+        LinearLayout root = column();
+        root.setPadding(dp(12), dp(4), dp(12), dp(6));
+        LinearLayout bar = row();
+        TextView t = text("التشخيص", 20, pal.fg);
+        t.setTypeface(MEDIUM);
+        t.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        bar.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        bar.addView(button("تحديث", false, this::render), new LinearLayout.LayoutParams(dp(110), ViewGroup.LayoutParams.WRAP_CONTENT));
+        bar.addView(button("رجوع", true, () -> { closeSubScreens(); render(); }), new LinearLayout.LayoutParams(dp(110), ViewGroup.LayoutParams.WRAP_CONTENT));
+        add(root, bar);
+        LinearLayout body = column();
+        for (String[] f : diagFacts()) {
+            LinearLayout r = row();
+            TextView k = text(f[0], 14, pal.muted);
+            k.setGravity(Gravity.START);
+            r.addView(k, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            TextView v = text(f[1], 14, pal.fg);
+            v.setGravity(Gravity.START);
+            r.addView(v, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2));
+            add(body, r);
+        }
+        add(body, section("أدوات الصيانة"));
+        List<View> tools = new ArrayList<>();
+        tools.add(chip("إعادة تهيئة الخريطة", false, () -> { liveMap.onDestroy(); mapFailToastShown = false; render(); toast("أُعيدت تهيئة الخريطة"); }));
+        tools.add(chip("إعادة فحص الموقع", false, () -> { stopGps(); startGps(); render(); }));
+        tools.add(chip("مسح ذاكرة الأيقونات", false, () -> { iconCache.evictAll(); toast("مُسحت ذاكرة الأيقونات المؤقتة"); }));
+        tools.add(chip("إعادة ضبط الثيم", false, () -> showRtl(dialog().setTitle("إعادة ضبط الثيم؟")
+                .setPositiveButton("نعم", (d, w) -> apply(ThemeSpec.defaults())).setNegativeButton("إلغاء", null))));
+        tools.add(chip("تفعيل الوضع الاقتصادي", eco(), () -> setPerf(PerformanceMode.ECO)));
+        tools.add(chip("تصدير تقرير", false, this::exportReport));
+        tools.add(chip("مسح سجل الأخطاء", false, () -> { new File(getFilesDir(), "errors.log").delete(); render(); }));
+        grid(body, tools, landscape() ? 4 : 2);
+        add(body, section("سجل الأخطاء المحلي"));
+        String log = errorLog();
+        TextView lv = text(log.isEmpty() ? "لا توجد أخطاء مسجلة." : log, 11, log.isEmpty() ? pal.muted : pal.fg);
+        lv.setGravity(Gravity.START);
+        lv.setTextDirection(View.TEXT_DIRECTION_LTR);
+        add(body, lv);
+        ScrollView sc = new ScrollView(this);
+        sc.addView(body);
+        root.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        return root;
+    }
+
+    private void exportReport() {
+        StringBuilder b = new StringBuilder("PHANTOM DRIVE — تقرير تشخيص (بلا إحداثيات أو بيانات شخصية)\n\n");
+        for (String[] f : diagFacts()) b.append(f[0]).append(": ").append(f[1]).append('\n');
+        b.append("\nسجل الأخطاء:\n").append(errorLog().isEmpty() ? "لا يوجد" : errorLog());
+        pendingExport = b.toString();
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("text/plain").putExtra(Intent.EXTRA_TITLE, "phantom_diagnostics.txt");
+        try { startActivityForResult(i, REQ_REPORT); }
+        catch (ActivityNotFoundException e) {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) { cm.setPrimaryClip(ClipData.newPlainText("PHANTOM diagnostics", pendingExport)); toast("نُسخ التقرير إلى الحافظة"); }
+        }
     }
 
     private static String coordsOf(Location l) {
@@ -1479,7 +1759,7 @@ public class MainActivity extends Activity implements LocationListener {
 
     /** Called by MediaHub; updates views in place, re-renders only if the card's layout must change. */
     private void onMediaChanged() {
-        if (released || inFactory || inHub || inDrawer) return;
+        if (released || inSubScreen()) return;
         if (media.available() != mediaShownAvailable && (mediaTitle != null || !playTiles.isEmpty())) { render(); return; }
         if (mediaTitle != null) {
             mediaTitle.setText(media.title.isEmpty() ? media.appName : media.title);
@@ -1655,6 +1935,9 @@ public class MainActivity extends Activity implements LocationListener {
                 "اسم الأغنية والغلاف (إذن الإشعارات): " + (media.hasAccess() ? "مفعّل" : "متوقف"),
                 "الاقتراحات الذكية: " + (prefs.getBoolean("smartOff", false) ? "متوقفة" : "مفعّلة"),
                 "ردود صوتية قصيرة (التعرف الصوتي: " + voiceStatus() + "): " + (prefs.getBoolean("voiceReplies", false) ? "مفعّلة" : "متوقفة"),
+                "سجل الرحلات (" + (prefs.getBoolean("journalOn", false) ? "مفعّل" : "متوقف") + ")",
+                "موقف السيارة",
+                "التشخيص والصيانة",
                 "حول PHANTOM DRIVE"};
         showRtl(dialog().setTitle("الإعدادات • PHANTOM").setItems(items, (d, j) -> {
             switch (j) {
@@ -1693,6 +1976,9 @@ public class MainActivity extends Activity implements LocationListener {
                 case 21: prefs.edit().putBoolean("mediaAskOff", false).apply(); mediaAccessDialog(); break;
                 case 22: prefs.edit().putBoolean("smartOff", !prefs.getBoolean("smartOff", false)).remove("sugDismiss").apply(); render(); break;
                 case 23: prefs.edit().putBoolean("voiceReplies", !prefs.getBoolean("voiceReplies", false)).apply(); reply("تم تفعيل الردود الصوتية"); break;
+                case 24: openJournal(); break;
+                case 25: parkingMenu(); break;
+                case 26: openDiag(); break;
                 default: about();
             }
         }));
@@ -2473,6 +2759,15 @@ public class MainActivity extends Activity implements LocationListener {
     protected void onActivityResult(int req, int result, Intent data) {
         super.onActivityResult(req, result, data);
         if (result != RESULT_OK || data == null) return;
+        if ((req == REQ_CSV || req == REQ_REPORT) && data.getData() != null) {
+            try (OutputStream o = getContentResolver().openOutputStream(data.getData())) {
+                if (o == null) throw new java.io.IOException("no stream");
+                o.write(pendingExport.getBytes(StandardCharsets.UTF_8));
+                toast(req == REQ_CSV ? "تم تصدير سجل الرحلات" : "تم حفظ تقرير التشخيص");
+            } catch (Exception e) { toast("تعذر حفظ الملف"); }
+            pendingExport = "";
+            return;
+        }
         if (req == REQ_VOICE) {
             ArrayList<String> a = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
             if (a != null && !a.isEmpty()) handleVoice(a.get(0));
@@ -2566,6 +2861,7 @@ public class MainActivity extends Activity implements LocationListener {
         safety.onFix(l.hasSpeed(), l.getSpeed(), l.hasAccuracy() ? l.getAccuracy() : 0, lastFix);
         trip.onFix(l.getLatitude(), l.getLongitude(), l.hasSpeed(), l.getSpeed(), l.hasAccuracy() ? l.getAccuracy() : 0, lastFix);
         if (lastFix - tripSavedAt > 30_000) { tripSavedAt = lastFix; prefs.edit().putString("trip", trip.toJson()).apply(); }
+        feedSegmenter();
         refreshLockUi();
         // Remember an approximate position (for offline sunrise/sunset) at most every 10 minutes.
         if (lastFix - lastLocSave > 600_000 || !prefs.contains("lat")) {

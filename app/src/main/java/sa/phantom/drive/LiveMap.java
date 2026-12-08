@@ -240,6 +240,22 @@ final class LiveMap {
         } catch (Throwable ignored) { }
     }
 
+    private org.maplibre.android.annotations.Marker pointMarker;
+
+    /** Shows a saved point (e.g. the parked car) and pauses following until "my location". */
+    void showPoint(double lat, double lng) {
+        if (map == null) return;
+        following = false;
+        try {
+            LocationComponent lc = map.getLocationComponent();
+            if (lc.isLocationComponentActivated()) lc.setCameraMode(CameraMode.NONE);
+            if (pointMarker != null) map.removeMarker(pointMarker);
+            pointMarker = map.addMarker(new org.maplibre.android.annotations.MarkerOptions()
+                    .position(new LatLng(lat, lng)).title("سيارتي"));
+            map.animateCamera(CameraUpdateFactory.newLatLngZoom(new LatLng(lat, lng), 17), 800);
+        } catch (Throwable ignored) { }
+    }
+
     void zoom(boolean in) {
         if (map != null) map.animateCamera(in ? CameraUpdateFactory.zoomIn() : CameraUpdateFactory.zoomOut());
     }
@@ -258,6 +274,6 @@ final class LiveMap {
             if (p != null) p.removeView(view);
             view.onDestroy();
         }
-        view = null; map = null; style = null; styleUrl = null;
+        view = null; map = null; style = null; styleUrl = null; pointMarker = null;
     }
 }
