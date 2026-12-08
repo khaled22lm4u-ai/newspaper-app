@@ -100,12 +100,58 @@ public class MainActivity extends Activity implements LocationListener {
         spec = loadSpec();
         loadLogo();
         render();
+        if (isSplitHost()) handleSplitIntent(getIntent());
+        else if (b == null && !autoSplitDone && splitEnabled() && prefs.getBoolean("autoSplit", false)) {
+            // "System-like" boot: open dashboard + Google Maps side by side once per start.
+            autoSplitDone = true;
+            h.postDelayed(() -> startSplit("", false), 600);
+        }
+    }
+
+    // ------------------------------------------------------------------ split screen
+    private static final String EXTRA_SPLIT = "split_maps", EXTRA_Q = "q", EXTRA_NAV = "nav";
+    private static boolean autoSplitDone;
+
+    /** True for DriveActivity: a normal (non-HOME) task that may occupy one half of split-screen. */
+    protected boolean isSplitHost() { return false; }
+
+    private boolean splitEnabled() {
+        return Build.VERSION.SDK_INT >= 24 && prefs.getBoolean("split", Build.VERSION.SDK_INT >= 32);
+    }
+
+    /** From the HOME screen: open the dashboard window, which then puts Google Maps beside itself. */
+    private void startSplit(String q, boolean navigate) {
+        Intent i = new Intent(this, DriveActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra(EXTRA_SPLIT, true).putExtra(EXTRA_Q, q == null ? "" : q).putExtra(EXTRA_NAV, navigate);
+        if (!tryStart(i)) openMapsDirect(q, navigate);
+    }
+
+    private void handleSplitIntent(Intent i) {
+        if (i == null || !i.getBooleanExtra(EXTRA_SPLIT, false)) return;
+        final String q = i.getStringExtra(EXTRA_Q);
+        final boolean nav = i.getBooleanExtra(EXTRA_NAV, false);
+        i.removeExtra(EXTRA_SPLIT);
+        // Wait until our window is visible; the system then splits the screen for the adjacent launch.
+        h.postDelayed(() -> {
+            openMapsDirect(q, nav);
+            h.postDelayed(() -> {
+                if (Build.VERSION.SDK_INT >= 24 && !isFinishing() && !isInMultiWindowMode() && !prefs.getBoolean("splitHint", false)) {
+                    prefs.edit().putBoolean("splitHint", true).apply();
+                    toast("هذه الشاشة لم تقسّم تلقائياً — افتح التطبيقات الأخيرة واختر «تقسيم الشاشة» لـ PHANTOM");
+                }
+            }, 2500);
+        }, 350);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
-        if (computeDay() != day) render();
+        // Pick up theme changes made in the other window (home ↔ split dashboard).
+        String saved = prefs.getString("spec", "");
+        boolean specChanged = !saved.isEmpty() && !saved.equals(spec.toJson());
+        if (specChanged) { try { spec = ThemeSpec.fromJson(saved); } catch (IllegalArgumentException ignored) { } }
+        if (specChanged || computeDay() != day) render();
         updateClock();
         scheduleMinute();
         startGps();
@@ -128,14 +174,17 @@ public class MainActivity extends Activity implements LocationListener {
     @Override
     protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
+        setIntent(i);
         // HOME pressed while already in front: always return to the main dashboard.
         if (inFactory) { inFactory = false; render(); }
+        if (isSplitHost()) handleSplitIntent(i);
     }
 
     @Override
     public void onBackPressed() {
-        if (inFactory) { inFactory = false; render(); }
-        // As a launcher, Back on the home screen does nothing (avoids black screen).
+        if (inFactory) { inFactory = false; render(); return; }
+        // The split dashboard closes normally; the HOME screen ignores Back (avoids a black screen).
+        if (isSplitHost()) finish();
     }
 
     @Override
@@ -426,7 +475,7 @@ public class MainActivity extends Activity implements LocationListener {
         LinearLayout dock = buttonRow(
                 button("التطبيقات", false, () -> chooseApp("", "التطبيقات المثبتة", true)),
                 button("الهاتف", false, this::phone),
-                button("الخرائط", true, () -> openMaps("", false)),
+                button(splitEnabled() && !isSplitHost() ? "الخريطة ◧" : "الخرائط", true, () -> openMaps("", false)),
                 button("مصنع الثيمات", false, this::openFactory),
                 button("الإعدادات", false, this::settings));
         add(root, dock);
@@ -624,12 +673,18 @@ public class MainActivity extends Activity implements LocationListener {
     }
 
     private void adjacentIfSplit(Intent i) {
-        // Official multi-window API: open Maps next to the launcher when the user is already in split-screen.
-        if (Build.VERSION.SDK_INT >= 24 && isInMultiWindowMode())
+        // Official multi-window API (FLAG_ACTIVITY_LAUNCH_ADJACENT). Android 12L+ can enter
+        // split-screen from full screen; older versions only when already split.
+        if (Build.VERSION.SDK_INT >= 24 && (isInMultiWindowMode() || (isSplitHost() && Build.VERSION.SDK_INT >= 32)))
             i.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT | Intent.FLAG_ACTIVITY_NEW_TASK);
     }
 
     private void openMaps(String q, boolean navigate) {
+        if (!isSplitHost() && splitEnabled()) { startSplit(q, navigate); return; }
+        openMapsDirect(q, navigate);
+    }
+
+    private void openMapsDirect(String q, boolean navigate) {
         boolean empty = q == null || q.trim().isEmpty();
         Intent i;
         if (empty) i = getPackageManager().getLaunchIntentForPackage(NavQuery.MAPS_PACKAGE);
@@ -643,6 +698,7 @@ public class MainActivity extends Activity implements LocationListener {
         }
         // Google Maps missing or disabled: official Maps URL in any browser.
         Intent web = new Intent(Intent.ACTION_VIEW, Uri.parse(NavQuery.webUrl(empty ? "" : q, navigate)));
+        adjacentIfSplit(web);
         if (tryStart(web)) { toast("Google Maps غير مثبت — تم الفتح في المتصفح"); return; }
         toast("ثبّت Google Maps من متجر التطبيقات أو متصفحاً متوافقاً");
     }
@@ -804,7 +860,10 @@ public class MainActivity extends Activity implements LocationListener {
                 "الأقمار الصناعية والخرائط دون اتصال",
                 "اختيار الواجهة الرئيسية (أو الرجوع للانشر المصنع)",
                 "إعدادات البلوتوث", "إعدادات الموقع", "إعدادات أندرويد",
-                "إعادة اختيار مشغل الموسيقى", "إعادة اختيار تطبيق الهاتف", "حول PHANTOM DRIVE"};
+                "إعادة اختيار مشغل الموسيقى", "إعادة اختيار تطبيق الهاتف",
+                "الخرائط بتقسيم الشاشة: " + (splitEnabled() ? "مفعّل" : "متوقف"),
+                "فتح الخريطة المقسومة تلقائياً عند التشغيل: " + (prefs.getBoolean("autoSplit", false) ? "مفعّل" : "متوقف"),
+                "حول PHANTOM DRIVE"};
         showRtl(dialog().setTitle("الإعدادات • PHANTOM").setItems(items, (d, j) -> {
             switch (j) {
                 case 0: case 1: {
@@ -822,6 +881,16 @@ public class MainActivity extends Activity implements LocationListener {
                 case 9: system(Settings.ACTION_SETTINGS); break;
                 case 10: chooseApp("music", "مشغل الموسيقى", true); break;
                 case 11: chooseApp("phone", "تطبيق الهاتف", true); break;
+                case 12:
+                    if (Build.VERSION.SDK_INT < 24) { toast("تقسيم الشاشة يحتاج أندرويد 7 أو أحدث"); break; }
+                    prefs.edit().putBoolean("split", !splitEnabled()).apply();
+                    toast(splitEnabled() ? "ستُفتح الخرائط بجانب لوحة PHANTOM" : "ستُفتح الخرائط بملء الشاشة");
+                    break;
+                case 13:
+                    prefs.edit().putBoolean("autoSplit", !prefs.getBoolean("autoSplit", false)).apply();
+                    if (prefs.getBoolean("autoSplit", false) && !splitEnabled()) prefs.edit().putBoolean("split", true).apply();
+                    toast(prefs.getBoolean("autoSplit", false) ? "عند تشغيل الشاشة: لوحة PHANTOM + Google Maps معاً" : "أُلغي الفتح التلقائي");
+                    break;
                 default: about();
             }
         }));
@@ -843,7 +912,8 @@ public class MainActivity extends Activity implements LocationListener {
                         + "• الأقمار الصناعية: داخل Google Maps اضغط زر الطبقات (Layers) ثم اختر «القمر الصناعي».\n"
                         + "• الخرائط دون اتصال: داخل Google Maps اضغط صورة الحساب ← «الخرائط المتاحة بلا اتصال» ← «اختيار خريطتك» ثم «تنزيل». "
                         + "يتطلب ذلك تسجيل الدخول وتوفر الميزة في منطقتك.\n"
-                        + "• تقسيم الشاشة: إذا كان نظام الشاشة يدعم تعدد النوافذ، افتح وضع تقسيم الشاشة من زر التطبيقات الأخيرة، وسيفتح PHANTOM الخرائط في النصف الآخر.")
+                        + "• تقسيم الشاشة: على أندرويد 12L وأحدث يفتح زر «الخريطة ◧» لوحة PHANTOM وGoogle Maps جنباً إلى جنب تلقائياً. "
+                        + "اسحب الفاصل لتغيير الأحجام، واضغط رجوع في اللوحة للخروج. إن لم تقسّم شاشتك تلقائياً فاستخدم «تقسيم الشاشة» من التطبيقات الأخيرة.")
                 .setPositiveButton("فتح Google Maps", (d, w) -> openMaps("", false))
                 .setNegativeButton("إغلاق", null));
     }

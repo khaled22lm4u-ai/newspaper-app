@@ -54,5 +54,16 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <!-- Split-screen dashboard: a normal task (HOME can never be split) shown beside Google Maps. -->
+        <activity
+            android:name=".DriveActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:taskAffinity="sa.phantom.drive.split"
+            android:windowSoftInputMode="adjustResize" />
     </application>
 </manifest>
