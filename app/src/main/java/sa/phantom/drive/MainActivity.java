@@ -118,7 +118,7 @@ public class MainActivity extends Activity implements LocationListener {
     protected boolean isSplitHost() { return false; }
 
     private boolean splitEnabled() {
-        return Build.VERSION.SDK_INT >= 24 && prefs.getBoolean("split", Build.VERSION.SDK_INT >= 32 && !weakDevice());
+        return Build.VERSION.SDK_INT >= 24 && prefs.getBoolean("split2", false);
     }
 
     /** From the HOME screen: open the dashboard window, which then puts Google Maps beside itself. */
@@ -399,9 +399,11 @@ public class MainActivity extends Activity implements LocationListener {
     }
 
     private AlertDialog.Builder dialog() {
+        // Material (not DeviceDefault): some head-unit vendors restyle DeviceDefault into
+        // light-grey dialogs with white text, which is unreadable.
         return new AlertDialog.Builder(this, day
-                ? android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
-                : android.R.style.Theme_DeviceDefault_Dialog_Alert);
+                ? android.R.style.Theme_Material_Light_Dialog_Alert
+                : android.R.style.Theme_Material_Dialog_Alert);
     }
 
     private void showRtl(AlertDialog.Builder b) {
@@ -773,18 +775,51 @@ public class MainActivity extends Activity implements LocationListener {
         openMapsDirect(q, navigate);
     }
 
+    private boolean mapsInstalled() {
+        try { return getPackageManager().getApplicationInfo(NavQuery.MAPS_PACKAGE, 0).enabled; }
+        catch (Exception e) { return false; }
+    }
+
+    private void logMaps(String s) {
+        prefs.edit().putString("mapsLog", new SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(new Date()) + " " + s).apply();
+    }
+
     private void openMapsDirect(String q, boolean navigate) {
         boolean empty = q == null || q.trim().isEmpty();
+        if (!mapsInstalled()) { logMaps("Maps not installed/disabled"); mapsMissing(empty ? "" : q, navigate); return; }
         Intent i;
-        if (empty) i = getPackageManager().getLaunchIntentForPackage(NavQuery.MAPS_PACKAGE);
-        else {
+        if (empty) {
+            i = getPackageManager().getLaunchIntentForPackage(NavQuery.MAPS_PACKAGE);
+            if (i == null) i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(NavQuery.MAPS_PACKAGE);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        } else {
             i = new Intent(Intent.ACTION_VIEW, Uri.parse(navigate ? NavQuery.navigationUri(q, prefs.getString("avoid", "")) : NavQuery.searchUri(q)));
             i.setPackage(NavQuery.MAPS_PACKAGE);
         }
-        if (i != null) {
-            adjacentIfSplit(i);
-            if (tryStartFast(i)) return;
+        adjacentIfSplit(i);
+        final boolean adjacent = (i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT) != 0;
+        if (tryStartFast(i)) {
+            logMaps("started" + (adjacent ? " (adjacent)" : ""));
+            if (adjacent) {
+                // Some head units silently ignore split-screen launches. If Maps didn't come up,
+                // open it full screen instead and stop trying to split on this unit.
+                final Intent retry = new Intent(i);
+                retry.setFlags(i.getFlags() & ~Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT);
+                h.postDelayed(() -> {
+                    if (!isFinishing() && hasWindowFocus() && !(Build.VERSION.SDK_INT >= 24 && isInMultiWindowMode())) {
+                        logMaps("split ignored by system -> full screen");
+                        prefs.edit().putBoolean("split2", false).apply();
+                        if (tryStart(retry)) toast("شاشتك لا تدعم التقسيم التلقائي — فُتحت الخرائط بملء الشاشة");
+                        if (isSplitHost()) finish();
+                    }
+                }, 2500);
+            }
+            return;
         }
+        logMaps("start failed");
+        // Retry once without split / animation options before falling back to the browser.
+        i.setFlags(i.getFlags() & ~Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT);
+        if (tryStart(i)) { logMaps("started on retry"); return; }
         // Google Maps missing or disabled: official Maps URL in any browser.
         Intent web = new Intent(Intent.ACTION_VIEW, Uri.parse(NavQuery.webUrl(empty ? "" : q, navigate)));
         adjacentIfSplit(web);
@@ -984,12 +1019,12 @@ public class MainActivity extends Activity implements LocationListener {
                 case 11: chooseApp("phone", "تطبيق الهاتف", true); break;
                 case 12:
                     if (Build.VERSION.SDK_INT < 24) { toast("تقسيم الشاشة يحتاج أندرويد 7 أو أحدث"); break; }
-                    prefs.edit().putBoolean("split", !splitEnabled()).apply();
+                    prefs.edit().putBoolean("split2", !splitEnabled()).apply();
                     toast(splitEnabled() ? "ستُفتح الخرائط بجانب لوحة PHANTOM" : "ستُفتح الخرائط بملء الشاشة");
                     break;
                 case 13:
                     prefs.edit().putBoolean("autoSplit", !prefs.getBoolean("autoSplit", false)).apply();
-                    if (prefs.getBoolean("autoSplit", false) && !splitEnabled()) prefs.edit().putBoolean("split", true).apply();
+                    if (prefs.getBoolean("autoSplit", false) && !splitEnabled()) prefs.edit().putBoolean("split2", true).apply();
                     toast(prefs.getBoolean("autoSplit", false) ? "عند تشغيل الشاشة: لوحة PHANTOM + Google Maps معاً" : "أُلغي الفتح التلقائي");
                     break;
                 case 14: mapsAccelerator(); break;
@@ -1007,6 +1042,19 @@ public class MainActivity extends Activity implements LocationListener {
                     d.dismiss();
                     render();
                 }));
+    }
+
+    private void mapsMissing(final String q, final boolean navigate) {
+        showRtl(dialog().setTitle("Google Maps غير متوفر").setMessage(
+                "تطبيق Google Maps غير مثبت أو معطّل في هذه الشاشة.\n\nثبّته أو فعّله من المتجر، أو افتح الخرائط في المتصفح مؤقتاً.")
+                .setPositiveButton("المتجر", (d, w) -> {
+                    if (!tryStart(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + NavQuery.MAPS_PACKAGE))))
+                        tryStart(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + NavQuery.MAPS_PACKAGE)));
+                })
+                .setNeutralButton("المتصفح", (d, w) -> {
+                    if (!tryStart(new Intent(Intent.ACTION_VIEW, Uri.parse(NavQuery.webUrl(q, navigate))))) toast("لا يوجد متصفح");
+                })
+                .setNegativeButton("إغلاق", null));
     }
 
     private void routeOptions() {
@@ -1041,6 +1089,7 @@ public class MainActivity extends Activity implements LocationListener {
         if (weakDevice()) m.append(" — شاشة محدودة الذاكرة");
         m.append("\nGoogle Maps: ").append(mapsVer == null ? "غير مثبت ✕" : "الإصدار " + mapsVer);
         m.append("\nتقسيم الشاشة: ").append(splitEnabled() ? "مفعّل" : "متوقف");
+        m.append("\nآخر محاولة فتح: ").append(prefs.getString("mapsLog", "—"));
         m.append("\nسرعة الحركات في النظام: ").append(anim == 0 ? "إيقاف ✓" : anim <= 0.5f ? anim + "x ✓" : anim + "x (بطيئة)");
         if (last != null) m.append("\nدقة GPS: ").append(Math.round(last.getAccuracy())).append(" م").append(last.getAccuracy() > 25 ? " (ضعيفة — افحص الهوائي)" : " ✓");
         m.append("\n\nنصائح:");
@@ -1054,7 +1103,7 @@ public class MainActivity extends Activity implements LocationListener {
                 .setPositiveButton("ذاكرة Maps المؤقتة", (d, w) -> tryStart(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                         Uri.parse("package:" + NavQuery.MAPS_PACKAGE))))
                 .setNeutralButton(splitEnabled() ? "إيقاف التقسيم" : "تفعيل التقسيم", (d, w) -> {
-                    prefs.edit().putBoolean("split", !splitEnabled()).apply();
+                    prefs.edit().putBoolean("split2", !splitEnabled()).apply();
                     render();
                 })
                 .setNegativeButton("سرعة الحركات", (d, w) -> {
