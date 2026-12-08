@@ -1,0 +1,48 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'sa.phantom.drive'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'sa.phantom.drive'
+        minSdk 23
+        targetSdk 34
+        versionCode 2
+        versionName '0.2.0'
+        // Arabic + English only: drops unused framework translations → smaller APK.
+        resourceConfigurations += ['ar', 'en']
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            // Smaller, faster release build. Sign it with your own key before installing.
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures { buildConfig false }
+
+    lint {
+        abortOnError true
+        checkReleaseBuilds false
+        disable 'ExpiredTargetSdkVersion'
+    }
+
+    testOptions { unitTests.returnDefaultValues = true }
+}
+
+dependencies {
+    // Runtime has zero third-party libraries. JUnit is used for JVM tests only.
+    testImplementation 'junit:junit:4.13.2'
+}

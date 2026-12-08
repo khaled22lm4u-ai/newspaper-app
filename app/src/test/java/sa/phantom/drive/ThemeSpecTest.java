@@ -1,0 +1,117 @@
+package sa.phantom.drive;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+import java.util.EnumSet;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+import org.junit.Test;
+
+public class ThemeSpecTest {
+
+    @Test public void fifteenUniquePresetsCoverEveryLayout() {
+        List<ThemeSpec> ps = ThemeSpec.presets();
+        assertEquals(15, ps.size());
+        Set<String> names = new HashSet<>();
+        EnumSet<ThemeSpec.Layout> layouts = EnumSet.noneOf(ThemeSpec.Layout.class);
+        for (ThemeSpec p : ps) { names.add(p.name); layouts.add(p.layout); }
+        assertEquals(15, names.size());
+        assertEquals(EnumSet.allOf(ThemeSpec.Layout.class), layouts);
+        assertTrue(names.containsAll(java.util.Arrays.asList("PHANTOM", "MAP FIRST", "DESERT")));
+        assertEquals(ThemeSpec.Layout.MAP_FIRST, find(ps, "MAP FIRST").layout);
+        assertEquals(ThemeSpec.Layout.SPLIT, find(ps, "PHANTOM").layout);
+    }
+
+    private static ThemeSpec find(List<ThemeSpec> ps, String n) {
+        for (ThemeSpec p : ps) if (p.name.equals(n)) return p;
+        throw new AssertionError(n);
+    }
+
+    @Test public void everyPresetHasAtLeastOneVisibleCardAndAllCardsInOrder() {
+        for (ThemeSpec p : ThemeSpec.presets()) {
+            assertFalse(p.name, p.visibleCards().isEmpty());
+            assertEquals(p.name, new HashSet<>(ThemeSpec.CARDS), new HashSet<>(p.order));
+        }
+    }
+
+    @Test public void jsonRoundTripPreservesEverything() {
+        ThemeSpec t = ThemeSpec.presets().get(5).copy();
+        t.accent = 0xFF123456; t.size = 2; t.radius = 7; t.angle = 270; t.economy = true;
+        t.hidden.add(ThemeSpec.MEDIA);
+        ThemeSpec r = ThemeSpec.fromJson(t.toJson());
+        assertEquals(t.name, r.name);
+        assertEquals(t.layout, r.layout);
+        assertEquals(t.bg1, r.bg1); assertEquals(t.bg2, r.bg2); assertEquals(t.accent, r.accent);
+        assertEquals(t.size, r.size); assertEquals(t.radius, r.radius); assertEquals(t.angle, r.angle);
+        assertEquals(t.order, r.order); assertEquals(t.hidden, r.hidden); assertEquals(t.economy, r.economy);
+    }
+
+    @Test public void importClampsAndSanitises() {
+        ThemeSpec r = ThemeSpec.fromJson("{\"name\":\"X\\u0000Y\",\"radius\":999,\"size\":-5,\"angle\":100,"
+                + "\"order\":[\"evil\",\"media\",\"media\",\"nav\"],\"hidden\":[\"nav\",\"speed\",\"media\",\"favs\",\"clock\"],\"unknown\":{\"a\":1}}");
+        assertEquals("XY", r.name);
+        assertEquals(32, r.radius);
+        assertEquals(0, r.size);
+        assertEquals(90, r.angle);
+        assertEquals(ThemeSpec.MEDIA, r.order.get(0));
+        assertEquals(ThemeSpec.NAV, r.order.get(1));
+        assertEquals(5, r.order.size());
+        assertFalse("nav must stay visible when everything is hidden", r.hidden.contains(ThemeSpec.NAV));
+        assertEquals(1, r.visibleCards().size());
+    }
+
+    @Test public void importRejectsMalformedInput() {
+        String[] bad = {"", "[]", "{", "{\"accent\":\"red\"}", "{\"layout\":\"HACK\"}", "{\"bg1\":\"#12345\"}",
+                "{\"a\":1} trailing", "nul"};
+        for (String b : bad) {
+            try { ThemeSpec.fromJson(b); fail("accepted: " + b); } catch (IllegalArgumentException expected) { }
+        }
+    }
+
+    @Test public void importRejectsHugeOrDeepInput() {
+        StringBuilder deep = new StringBuilder();
+        for (int k = 0; k < 50; k++) deep.append('[');
+        try { MiniJson.parse(deep.toString()); fail(); } catch (IllegalArgumentException expected) { }
+        StringBuilder big = new StringBuilder("\"");
+        for (int k = 0; k < MiniJson.MAX_CHARS; k++) big.append('a');
+        try { MiniJson.parse(big.append('"').toString()); fail(); } catch (IllegalArgumentException expected) { }
+    }
+
+    @Test public void arabicThemeNameSurvivesJson() {
+        ThemeSpec t = ThemeSpec.defaults();
+        t.name = "ثيم الصحراء \"1\"";
+        assertEquals(t.name, ThemeSpec.fromJson(t.toJson()).name);
+    }
+
+    @Test public void palettesAreReadableDayAndNight() {
+        for (ThemeSpec p : ThemeSpec.presets()) {
+            for (boolean day : new boolean[]{true, false}) {
+                ThemeSpec.Palette pal = p.palette(day);
+                int panel = ThemeSpec.Colors.opaque(pal.panel);
+                assertTrue(p.name + " fg contrast", ThemeSpec.Colors.contrast(pal.fg, panel) >= 4.5);
+                assertTrue(p.name + " accent contrast", ThemeSpec.Colors.contrast(pal.accent, panel) >= 2.9);
+                assertTrue(p.name + " button text", ThemeSpec.Colors.contrast(pal.onAccent, pal.accent) >= 3.0);
+                if (day) assertTrue(p.name + " day is bright", ThemeSpec.Colors.luminance(pal.bg1) > 0.5);
+                else assertTrue(p.name + " night is dark", ThemeSpec.Colors.luminance(pal.bg1) < 0.2);
+            }
+        }
+    }
+
+    @Test public void economyModeFlattensGradient() {
+        ThemeSpec t = ThemeSpec.defaults();
+        assertNotEquals(t.palette(false).bg1, t.palette(false).bg2);
+        t.economy = true;
+        assertEquals(t.palette(false).bg1, t.palette(false).bg2);
+    }
+
+    @Test public void hexParsing() {
+        assertEquals(0xFF62D7FF, ThemeSpec.Colors.parseHex("#62d7ff"));
+        assertEquals("#62D7FF", ThemeSpec.Colors.hex(0xFF62D7FF));
+    }
+}
