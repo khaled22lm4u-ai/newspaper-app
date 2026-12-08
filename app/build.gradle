@@ -8,17 +8,33 @@ android {
         applicationId 'sa.phantom.drive'
         minSdk 23
         targetSdk 34
-        versionCode 6
-        versionName '0.5.0'
+        versionCode 7
+        versionName '0.6.0'
         // Arabic + English only: drops unused framework translations → smaller APK.
         resourceConfigurations += ['ar', 'en']
         // Car head units are ARM; x86_64 is kept so the APK also runs in the PC emulator.
         ndk { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64' }
     }
 
+    // Stable signing key (optional): if the CI provides PHANTOM_KEYSTORE (from an encrypted
+    // GitHub secret), every build is signed with the same key so updates install over the
+    // previous version. The keystore is never committed to the repository.
+    def phantomKs = System.getenv("PHANTOM_KEYSTORE")
+    signingConfigs {
+        if (phantomKs) {
+            phantom {
+                storeFile file(phantomKs)
+                storePassword System.getenv("PHANTOM_KEY_PASSWORD")
+                keyAlias "phantom"
+                keyPassword System.getenv("PHANTOM_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         debug {
             minifyEnabled false
+            if (phantomKs) signingConfig signingConfigs.phantom
         }
         release {
             // Smaller, faster release build. Sign it with your own key before installing.

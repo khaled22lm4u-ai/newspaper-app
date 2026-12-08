@@ -24,6 +24,20 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Stable signing key (only if the secret exists)
+        env:
+          KS: ${{ secrets.PHANTOM_KEYSTORE_B64 }}
+          PW: ${{ secrets.PHANTOM_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > "$RUNNER_TEMP/phantom.jks"
+            echo "PHANTOM_KEYSTORE=$RUNNER_TEMP/phantom.jks" >> "$GITHUB_ENV"
+            echo "PHANTOM_KEY_PASSWORD=$PW" >> "$GITHUB_ENV"
+            echo "Signing with the stable PHANTOM key"
+          else
+            echo "No PHANTOM_KEYSTORE_B64 secret: using a temporary debug key"
+          fi
+
       - name: Unit tests
         run: ./gradlew --no-daemon testDebugUnitTest
 

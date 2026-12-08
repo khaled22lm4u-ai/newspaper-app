@@ -69,8 +69,7 @@ import java.util.Locale;
 public class MainActivity extends Activity implements LocationListener {
 
     private static final int REQ_LOC = 11, REQ_VOICE = 12, REQ_LOGO = 13, REQ_EXPORT = 14, REQ_IMPORT = 15;
-    private static final long STALE_MS = 12_000, UNLOCK_MS = 30_000;
-    private static final float MOVING_MPS = 2.7f; // ≈10 km/h
+    private static final long STALE_MS = 12_000;
 
     private SharedPreferences prefs;
     private ThemeSpec spec;
@@ -83,13 +82,16 @@ public class MainActivity extends Activity implements LocationListener {
     private LocationManager lm;
     private Location last;
     private long lastFix, lastLocSave;
-    private boolean moving, gpsRunning;
+    private boolean gpsRunning;
+    private final SafetyManager safety = new SafetyManager();
+    private boolean lockedShown; // lock state the current screen was built for
+    private boolean animateNext;   // fade the next render in (theme / day-night / mode change)
 
     private Bitmap logo;
     private final Handler h = new Handler(Looper.getMainLooper());
     private final List<TextView> timeViews = new ArrayList<>(), dateViews = new ArrayList<>(),
             ampmViews = new ArrayList<>(), hijriViews = new ArrayList<>(),
-            speedViews = new ArrayList<>(), gpsViews = new ArrayList<>();
+            speedViews = new ArrayList<>(), gpsViews = new ArrayList<>(), netViews = new ArrayList<>();
     private LiveMap liveMap;
     private ScrollView factoryScrollView;
 
@@ -236,7 +238,9 @@ public class MainActivity extends Activity implements LocationListener {
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        // Nothing large is cached except the ≤256px logo, which stays visible on the home screen.
+        // UI_HIDDEN is already handled in onStop (view tree released). Under real pressure,
+        // let MapLibre drop its tile caches; the ≤256px logo stays (it is tiny).
+        if (level >= TRIM_MEMORY_RUNNING_LOW && liveMap != null) liveMap.onLowMemory();
     }
 
     // ------------------------------------------------------------------ state
@@ -259,6 +263,7 @@ public class MainActivity extends Activity implements LocationListener {
 
     private void apply(ThemeSpec t) {
         spec = t;
+        animateNext = true;
         prefs.edit().putString("spec", t.toJson()).apply();
         render();
     }
@@ -284,7 +289,9 @@ public class MainActivity extends Activity implements LocationListener {
     private final Runnable minuteTick = new Runnable() {
         @Override public void run() {
             updateClock();
-            if (computeDay() != day) render(); // live day/night switch, no restart
+            if (computeDay() != day) { animateNext = true; render(); } // live day/night switch, no restart
+            String ns = netState();
+            for (TextView v : netViews) v.setText(ns);
             scheduleMinute();
         }
     };
@@ -302,7 +309,7 @@ public class MainActivity extends Activity implements LocationListener {
                 setSpeedText("—");
                 setGpsText(gpsRunning ? "GPS • لا توجد إشارة حديثة" : gpsStateText());
             }
-            if (age > UNLOCK_MS) moving = false;
+            refreshLockUi();
             if (gpsRunning) h.postDelayed(this, 4_000);
         }
     };
@@ -367,7 +374,7 @@ public class MainActivity extends Activity implements LocationListener {
         GradientDrawable g = new GradientDrawable();
         g.setColor(fill);
         g.setCornerRadius(rawDp(radiusDp));
-        if (stroke != 0 && !spec.economy) g.setStroke(rawDp(1), stroke);
+        if (stroke != 0 && !eco()) g.setStroke(rawDp(1), stroke);
         return g;
     }
 
@@ -406,6 +413,7 @@ public class MainActivity extends Activity implements LocationListener {
         v.setFocusable(true);
         v.setClickable(true);
         v.setOnClickListener(w -> click.run());
+        pressFeedback(v);
         return v;
     }
 
@@ -439,6 +447,7 @@ public class MainActivity extends Activity implements LocationListener {
         b.setFocusable(true);
         b.setClickable(true);
         b.setOnClickListener(w -> click.run());
+        pressFeedback(b);
         if (label.isEmpty()) { b.setPadding(dp(12), dp(6), dp(12), dp(6)); }
         return b;
     }
@@ -483,10 +492,77 @@ public class MainActivity extends Activity implements LocationListener {
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
 
+    /** Drive Safety Manager verdict right now. */
+    private boolean locked() { return safety.locked(SystemClock.elapsedRealtime()); }
+
     /** Safety: editing and complex menus are blocked while the vehicle is moving. */
     private boolean blockedWhileMoving() {
-        if (moving) { toast("توقف بأمان أولاً — هذا الخيار متاح أثناء التوقف فقط"); return true; }
+        if (locked()) { toast("توقف بأمان أولاً — هذا الخيار متاح أثناء التوقف فقط"); return true; }
         return false;
+    }
+
+    // ------------------------------------------------------------------ performance engine
+    private PerformanceMode perf() {
+        if (prefs.contains("perf")) return PerformanceMode.fromIndex(prefs.getInt("perf", 1));
+        if (spec.economy) return PerformanceMode.ECO; // v0.5 "economy" setting
+        ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        if (am == null) return PerformanceMode.BALANCED;
+        ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+        am.getMemoryInfo(mi);
+        return PerformanceMode.defaultFor(am.isLowRamDevice(), mi.totalMem);
+    }
+
+    private boolean eco() { return perf() == PerformanceMode.ECO; }
+
+    private void setPerf(PerformanceMode m) {
+        ThemeSpec t = spec.copy();
+        t.economy = m == PerformanceMode.ECO;
+        prefs.edit().putInt("perf", m.ordinal()).apply();
+        stopGps();
+        animateNext = true;
+        if (inFactory) applyKeepScroll(t); else apply(t);
+        startGps();
+    }
+
+    private void perfMenu() {
+        PerformanceMode cur = perf();
+        String[] items = {
+                "اقتصادي — أقل استهلاك: بلا خريطة حية ولا حركات، GPS كل 3 ثوانٍ",
+                "متوازن (موصى به) — خريطة حية ثنائية الأبعاد وحركات خفيفة",
+                "فائق — خريطة بمنظور 2.5D وإضاءة محيطية (للشاشات القوية)"};
+        showRtl(dialog().setTitle("وضع الأداء").setSingleChoiceItems(items, cur.ordinal(), (d, j) -> {
+            d.dismiss();
+            setPerf(PerformanceMode.fromIndex(j));
+        }));
+    }
+
+    // ------------------------------------------------------------------ drive mode
+    /** Simplified driving screen: manual, or automatic while the Safety Manager reports movement. */
+    private boolean driveMode() {
+        return prefs.getBoolean("driveMode", false) || prefs.getBoolean("driveModeAuto", false) && locked();
+    }
+
+    /** Short press feedback (scale) for touch targets; disabled in ECO. */
+    private void pressFeedback(View v) {
+        if (!perf().motion) return;
+        v.setOnTouchListener((w, e) -> {
+            int a = e.getActionMasked();
+            if (a == android.view.MotionEvent.ACTION_DOWN)
+                w.animate().scaleX(0.96f).scaleY(0.96f).setDuration(70).start();
+            else if (a == android.view.MotionEvent.ACTION_UP || a == android.view.MotionEvent.ACTION_CANCEL)
+                w.animate().scaleX(1f).scaleY(1f).setDuration(110).start();
+            return false; // keep normal click handling
+        });
+    }
+
+    private String netState() {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            android.net.Network n = cm == null ? null : cm.getActiveNetwork();
+            android.net.NetworkCapabilities c = n == null ? null : cm.getNetworkCapabilities(n);
+            boolean ok = c != null && c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+            return ok ? "● متصل" : "○ دون إنترنت";
+        } catch (Exception e) { return ""; }
     }
 
     private AlertDialog.Builder dialog() {
@@ -525,14 +601,17 @@ public class MainActivity extends Activity implements LocationListener {
     // ------------------------------------------------------------------ render
     private void clearViewRefs() {
         timeViews.clear(); dateViews.clear(); ampmViews.clear(); hijriViews.clear();
-        speedViews.clear(); gpsViews.clear(); factoryScrollView = null;
+        speedViews.clear(); gpsViews.clear(); netViews.clear(); factoryScrollView = null;
     }
 
     private void render() {
         day = computeDay();
         pal = spec.palette(day);
+        if (eco()) pal.bg2 = pal.bg1; // ECO: flat background, no gradient work
         computeScale();
         clearViewRefs();
+        lockedShown = locked();
+        if (liveMap != null) liveMap.setPitch(perf().mapPitch);
 
         Window w = getWindow();
         w.setStatusBarColor(pal.bg1);
@@ -552,6 +631,11 @@ public class MainActivity extends Activity implements LocationListener {
         View content = inFactory ? buildFactory() : buildHome();
         outer.addView(content, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(outer);
+        if (animateNext && perf().motion) {
+            content.setAlpha(0f);
+            content.animate().alpha(1f).setDuration(180).start();
+        }
+        animateNext = false;
         updateClock();
         updateSpeed();
     }
@@ -559,9 +643,9 @@ public class MainActivity extends Activity implements LocationListener {
     // ------------------------------------------------------------------ home
     private View buildHome() {
         LinearLayout root = column();
-        root.setPadding(dp(10), dp(4), dp(10), dp(6));
+        root.setPadding(dp(10), dp(2), dp(10), dp(6));
         List<String> cards = new ArrayList<>(spec.visibleCards());
-        if (spec.economy) cards.remove(ThemeSpec.MAP); // economy: no live map, saves GPU and data
+        if (!perf().liveMap) cards.remove(ThemeSpec.MAP); // ECO: no live map, saves GPU and data
         if (cards.isEmpty()) cards = new ArrayList<>(Collections.singletonList(ThemeSpec.NAV));
         boolean land = landscape();
 
@@ -579,9 +663,17 @@ public class MainActivity extends Activity implements LocationListener {
         brand.setLetterSpacing(0.04f);
         brand.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         bar.addView(brand, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        TextView net = text(netState(), 12, pal.muted);
+        netViews.add(net);
+        bar.addView(net);
         TextView gpsChip = text(gpsStateText(), 12, pal.muted);
         gpsViews.add(gpsChip);
         bar.addView(gpsChip);
+        if (locked()) {
+            TextView lk = text("وضع القيادة", 12, pal.onAccent);
+            lk.setBackground(shape(pal.accent, 0, 10));
+            bar.addView(lk);
+        }
         if (!cards.contains(ThemeSpec.CLOCK)) {
             TextView clock = text("—", 20, pal.fg);
             clock.setTypeface(MEDIUM);
@@ -593,7 +685,7 @@ public class MainActivity extends Activity implements LocationListener {
         }
         add(root, bar);
 
-        View area = arrange(cards, land);
+        View area = driveMode() ? driveArea(land) : arrange(cards, land);
         root.addView(area, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
         // Dock — always visible so settings and apps are never lost.
@@ -726,9 +818,64 @@ public class MainActivity extends Activity implements LocationListener {
         ScrollView sc = new ScrollView(this);
         sc.setFillViewport(fill);
         sc.setVerticalScrollBarEnabled(false);
-        sc.setBackground(shape(fill2, minimal ? 0 : ThemeSpec.Colors.withAlpha(pal.stroke, 0x30), spec.radius));
+        sc.setBackground(panelBg(fill2, minimal ? 0 : ThemeSpec.Colors.withAlpha(pal.stroke, 0x30)));
         sc.addView(c, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return sc;
+    }
+
+    /** Card surface: subtle top-lit gradient (ambient light) when the performance mode allows it. */
+    private GradientDrawable panelBg(int fill, int stroke) {
+        if (!perf().ambient) return shape(fill, stroke, spec.radius);
+        int a = fill >>> 24;
+        int top = ThemeSpec.Colors.withAlpha(ThemeSpec.Colors.mix(ThemeSpec.Colors.opaque(fill), 0xFFFFFFFF, day ? 0.5f : 0.06f), a);
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{top, fill});
+        g.setCornerRadius(rawDp(spec.radius));
+        if (stroke != 0) g.setStroke(rawDp(1), stroke);
+        return g;
+    }
+
+    /** Simplified driving screen: map (if enabled) + six very large commands. */
+    private View driveArea(boolean land) {
+        LinearLayout area = land ? row() : column();
+        View map = perf().liveMap ? mapCard(true) : null;
+        if (map != null) weighted(area, map, land ? 1.5f : 1.2f);
+        else {
+            LinearLayout sc = column();
+            sc.setGravity(Gravity.CENTER);
+            sc.setBackground(panelBg(pal.panel, 0));
+            TextView sv = text("—", 120, pal.fg);
+            sv.setTypeface(LIGHT);
+            speedViews.add(sv);
+            sc.addView(sv);
+            sc.addView(text("كم/س", 16, pal.muted));
+            weighted(area, sc, 1.2f);
+        }
+        LinearLayout grid = column();
+        final String[] sug = suggestion();
+        TextView[][] t = {
+                {bigTile(R.drawable.ic_home, "المنزل", () -> savedPlace("home", "المنزل")),
+                 bigTile(R.drawable.ic_work, "العمل", () -> savedPlace("work", "العمل"))},
+                {bigTile(R.drawable.ic_mic, "صوت", this::voice),
+                 sug != null ? bigTile(R.drawable.ic_star, sug[0], () -> navigateTo(sug[0], sug[1]))
+                             : bigTile(R.drawable.ic_fuel, "وقود", () -> openMaps("محطات وقود", false))},
+                {bigTile(R.drawable.ic_play, "تشغيل/إيقاف", () -> mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)),
+                 bigTile(R.drawable.ic_next, "التالي", () -> mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT))}};
+        for (TextView[] r : t) {
+            LinearLayout lr = row();
+            for (TextView b : r) weighted(lr, b, 1);
+            weighted(grid, lr, 1);
+        }
+        weighted(area, grid, 1);
+        return area;
+    }
+
+    private TextView bigTile(int res, String label, Runnable r) {
+        TextView b = tile(res, label, false, r);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17 * ui);
+        Drawable d = icon(res, pal.fg, 40);
+        if (d != null) b.setCompoundDrawables(null, d, null, null);
+        b.setGravity(Gravity.CENTER);
+        return b;
     }
 
     private TextView title(String s) {
@@ -747,7 +894,7 @@ public class MainActivity extends Activity implements LocationListener {
 
     /** Live map with driving overlays: speed, follow/zoom, and one-tap destinations. */
     private View mapCard(boolean big) {
-        if (liveMap == null || spec.economy) return null;
+        if (liveMap == null || !perf().liveMap) return null;
         View mv = liveMap.obtain(!day);
         if (mv == null) return null;
         FrameLayout f = new FrameLayout(this);
@@ -1175,7 +1322,7 @@ public class MainActivity extends Activity implements LocationListener {
     private void phone() {
         String saved = prefs.getString("app_phone", "");
         if (!saved.isEmpty()) { chooseApp("phone", "اختر تطبيق الهاتف أو البلوتوث", false); return; }
-        if (moving) { if (!tryStart(new Intent(Intent.ACTION_DIAL))) toast("لا يوجد تطبيق هاتف"); return; }
+        if (locked()) { if (!tryStart(new Intent(Intent.ACTION_DIAL))) toast("لا يوجد تطبيق هاتف"); return; }
         chooseApp("phone", "اختر تطبيق الهاتف أو البلوتوث", false);
     }
 
@@ -1232,7 +1379,7 @@ public class MainActivity extends Activity implements LocationListener {
         if (blockedWhileMoving()) return;
         final String[] items = {
                 "عنوان المنزل", "عنوان العمل", "اسم السيارة",
-                "الوضع النهاري / الليلي", "وضع الأداء الاقتصادي: " + (spec.economy ? "مفعّل" : "متوقف"),
+                "الوضع النهاري / الليلي", "وضع الأداء: " + perf().ar,
                 "الأقمار الصناعية والخرائط دون اتصال",
                 "اختيار الواجهة الرئيسية (أو الرجوع للانشر المصنع)",
                 "إعدادات البلوتوث", "إعدادات الموقع", "إعدادات أندرويد",
@@ -1243,6 +1390,8 @@ public class MainActivity extends Activity implements LocationListener {
                 "تفضيلات المسار (تجنب الرسوم / الطرق السريعة)",
                 "تطبيق الملاحة: " + navAppShortName(),
                 "نظام الساعة: " + (prefs.getBoolean("clock24", false) ? "24 ساعة" : "12 ساعة"),
+                "وضع القيادة المبسّط: " + (prefs.getBoolean("driveMode", false) ? "مفعّل" : "متوقف"),
+                "تشغيل الوضع المبسّط تلقائياً أثناء الحركة: " + (prefs.getBoolean("driveModeAuto", false) ? "مفعّل" : "متوقف"),
                 "حول PHANTOM DRIVE"};
         showRtl(dialog().setTitle("الإعدادات • PHANTOM").setItems(items, (d, j) -> {
             switch (j) {
@@ -1253,7 +1402,7 @@ public class MainActivity extends Activity implements LocationListener {
                 }
                 case 2: ask(items[j], prefs.getString("car", "PHANTOM DRIVE"), s -> { prefs.edit().putString("car", s.length() > 28 ? s.substring(0, 28) : s).apply(); render(); }); break;
                 case 3: dayNightMenu(); break;
-                case 4: { ThemeSpec t = spec.copy(); t.economy = !t.economy; apply(t); stopGps(); startGps(); break; }
+                case 4: perfMenu(); break;
                 case 5: mapsHelp(); break;
                 case 6: system(Settings.ACTION_HOME_SETTINGS); break;
                 case 7: system(Settings.ACTION_BLUETOOTH_SETTINGS); break;
@@ -1275,6 +1424,8 @@ public class MainActivity extends Activity implements LocationListener {
                 case 15: routeOptions(); break;
                 case 16: navAppMenu(); break;
                 case 17: prefs.edit().putBoolean("clock24", !prefs.getBoolean("clock24", false)).apply(); render(); break;
+                case 18: prefs.edit().putBoolean("driveMode", !prefs.getBoolean("driveMode", false)).apply(); animateNext = true; render(); break;
+                case 19: prefs.edit().putBoolean("driveModeAuto", !prefs.getBoolean("driveModeAuto", false)).apply(); render(); break;
                 default: about();
             }
         }));
@@ -1453,7 +1604,7 @@ public class MainActivity extends Activity implements LocationListener {
         LinearLayout prev = row();
         prev.setBackground(shape(pal.panel, pal.stroke, spec.radius));
         prev.setPadding(dp(10), dp(8), dp(10), dp(8));
-        TextView pt = text(spec.layout.ar + " • " + (day ? "نهاري" : "ليلي") + (spec.economy ? " • اقتصادي" : ""), 16, pal.fg);
+        TextView pt = text(spec.layout.ar + " • " + (day ? "نهاري" : "ليلي") + (" • " + perf().ar), 16, pal.fg);
         prev.addView(pt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         TextView pb = button("زر رئيسي", true, () -> { });
         prev.addView(pb, new LinearLayout.LayoutParams(dp(150), ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1546,7 +1697,7 @@ public class MainActivity extends Activity implements LocationListener {
         add(body, section("الأداء والوضع"));
         int dn = prefs.getInt("daynight", SunTimes.AUTO);
         add(body, buttonRow(
-                chip("وضع اقتصادي: " + (spec.economy ? "مفعّل" : "متوقف"), spec.economy, () -> { ThemeSpec n = spec.copy(); n.economy = !n.economy; applyKeepScroll(n); stopGps(); startGps(); }),
+                chip("الأداء: " + perf().ar, perf() != PerformanceMode.BALANCED, this::perfMenu),
                 chip("تلقائي", dn == SunTimes.AUTO, () -> setDayNight(SunTimes.AUTO)),
                 chip("نهاري", dn == SunTimes.DAY, () -> setDayNight(SunTimes.DAY)),
                 chip("ليلي", dn == SunTimes.NIGHT, () -> setDayNight(SunTimes.NIGHT))));
@@ -1751,7 +1902,7 @@ public class MainActivity extends Activity implements LocationListener {
         if (gpsRunning || lm == null || !hasGpsPermission()) { setGpsText(gpsStateText()); return; }
         try {
             if (!providerEnabled()) { setGpsText(gpsStateText()); return; }
-            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, spec.economy ? 3_000 : 1_000, 0, this, Looper.getMainLooper());
+            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, perf().gpsIntervalMs, 0, this, Looper.getMainLooper());
             gpsRunning = true;
             h.removeCallbacks(staleCheck);
             h.postDelayed(staleCheck, 4_000);
@@ -1773,9 +1924,8 @@ public class MainActivity extends Activity implements LocationListener {
     public void onLocationChanged(Location l) {
         last = l;
         lastFix = SystemClock.elapsedRealtime();
-        boolean wasMoving = moving;
-        if (l.hasSpeed()) moving = l.getSpeed() > MOVING_MPS;
-        if (moving && !wasMoving && inFactory) { inFactory = false; render(); toast("أُغلق مصنع الثيمات تلقائياً أثناء الحركة"); }
+        safety.onFix(l.hasSpeed(), l.getSpeed(), l.hasAccuracy() ? l.getAccuracy() : 0, lastFix);
+        refreshLockUi();
         // Remember an approximate position (for offline sunrise/sunset) at most every 10 minutes.
         if (lastFix - lastLocSave > 600_000 || !prefs.contains("lat")) {
             lastLocSave = lastFix;
@@ -1784,6 +1934,15 @@ public class MainActivity extends Activity implements LocationListener {
         }
         updateSpeed();
         if (liveMap != null) liveMap.update(l);
+    }
+
+    /** Re-render only when the lock state actually changes (no per-fix redraws). */
+    private void refreshLockUi() {
+        boolean now = locked();
+        if (now == lockedShown) return;
+        if (now && inFactory) { inFactory = false; toast("أُغلق مصنع الثيمات تلقائياً أثناء الحركة"); }
+        animateNext = true;
+        render();
     }
 
     private void updateSpeed() {

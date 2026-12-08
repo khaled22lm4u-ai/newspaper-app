@@ -40,12 +40,22 @@ final class LiveMap {
     private Location lastLocation;
     private double startLat = 24.7136, startLng = 46.6753, startZoom = 11;
     private boolean following = true;
+    private double pitch;
     private boolean failed;
     private int lifecycle; // 0 created, 1 started, 2 resumed
 
     LiveMap(Activity a) { activity = a; }
 
     boolean failed() { return failed; }
+
+    /** Camera tilt while following (0 = flat 2D; ULTRA uses 2.5D). */
+    void setPitch(double p) {
+        if (p == pitch) return;
+        pitch = p;
+        if (map != null) {
+            try { map.getLocationComponent().tiltWhileTracking(p); } catch (Throwable ignored) { }
+        }
+    }
 
     void setStart(double lat, double lng, boolean known) {
         startLat = lat; startLng = lng; startZoom = known ? 14 : 5;
@@ -136,6 +146,7 @@ final class LiveMap {
             lc.setLocationComponentEnabled(true);
             lc.setRenderMode(RenderMode.GPS);
             if (following) lc.setCameraMode(CameraMode.TRACKING_GPS);
+            lc.tiltWhileTracking(pitch);
             if (lastLocation != null) lc.forceLocationUpdate(lastLocation);
         } catch (Throwable ignored) { }
     }
