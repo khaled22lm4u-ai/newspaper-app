@@ -94,6 +94,15 @@ public class MainActivity extends Activity implements LocationListener {
             ampmViews = new ArrayList<>(), hijriViews = new ArrayList<>(),
             speedViews = new ArrayList<>(), gpsViews = new ArrayList<>(), netViews = new ArrayList<>();
     private LiveMap liveMap;
+    private MediaHub media;
+    private TripComputer trip;
+    private long tripSavedAt;
+    private final List<ClusterView> clusters = new ArrayList<>();
+    private TextView mediaTitle, mediaSub, mediaTime;
+    private ImageView mediaArt;
+    private android.widget.ProgressBar mediaBar;
+    private final List<TextView> playTiles = new ArrayList<>();
+    private boolean mediaShownAvailable;
     private ScrollView factoryScrollView;
 
     private final SimpleDateFormat time24 = new SimpleDateFormat("HH:mm", Locale.forLanguageTag("ar-SA-u-nu-latn"));
@@ -108,6 +117,8 @@ public class MainActivity extends Activity implements LocationListener {
         lm = (LocationManager) getSystemService(LOCATION_SERVICE);
         spec = loadSpec();
         loadLogo();
+        media = new MediaHub(this, this::onMediaChanged);
+        trip = TripComputer.fromJson(prefs.getString("trip", ""), System.currentTimeMillis());
         liveMap = new LiveMap(this);
         liveMap.setListener(new LiveMap.Listener() {
             @Override public void onMapLongPress(double lat, double lng) { pickedOnMap(lat, lng); }
@@ -177,6 +188,7 @@ public class MainActivity extends Activity implements LocationListener {
         if (specChanged) { try { spec = ThemeSpec.fromJson(saved); } catch (IllegalArgumentException ignored) { } }
         if (specChanged || computeDay() != day) render();
         liveMap.onResume();
+        scheduleMediaTick();
         updateClock();
         scheduleMinute();
         startGps();
@@ -189,6 +201,9 @@ public class MainActivity extends Activity implements LocationListener {
     protected void onStop() {
         super.onStop();
         liveMap.onStop();
+        media.stop();
+        h.removeCallbacks(mediaTick);
+        prefs.edit().putString("trip", trip.toJson()).apply();
         if (!isChangingConfigurations()) {
             released = true;
             clearViewRefs();
@@ -200,6 +215,8 @@ public class MainActivity extends Activity implements LocationListener {
     protected void onStart() {
         super.onStart();
         liveMap.onStart();
+        media.setPreferredPackage(musicPackage());
+        media.start();
         if (released) { released = false; render(); }
     }
 
@@ -219,6 +236,7 @@ public class MainActivity extends Activity implements LocationListener {
     protected void onPause() {
         super.onPause();
         liveMap.onPause();
+        h.removeCallbacks(mediaTick);
         h.removeCallbacks(minuteTick);
         h.removeCallbacks(staleCheck);
         stopGps();
@@ -318,6 +336,7 @@ public class MainActivity extends Activity implements LocationListener {
             long age = SystemClock.elapsedRealtime() - lastFix;
             if (age > STALE_MS) {
                 setSpeedText("—");
+                updateClusters();
                 setGpsText(gpsRunning ? "GPS • لا توجد إشارة حديثة" : gpsStateText());
             }
             refreshLockUi();
@@ -613,6 +632,8 @@ public class MainActivity extends Activity implements LocationListener {
     private void clearViewRefs() {
         timeViews.clear(); dateViews.clear(); ampmViews.clear(); hijriViews.clear();
         speedViews.clear(); gpsViews.clear(); netViews.clear(); factoryScrollView = null;
+        clusters.clear(); playTiles.clear();
+        mediaTitle = null; mediaSub = null; mediaTime = null; mediaArt = null; mediaBar = null;
     }
 
     private void render() {
@@ -649,6 +670,7 @@ public class MainActivity extends Activity implements LocationListener {
         animateNext = false;
         updateClock();
         updateSpeed();
+        if (!inFactory && !inHub) onMediaChanged();
     }
 
     // ------------------------------------------------------------------ home
@@ -869,8 +891,8 @@ public class MainActivity extends Activity implements LocationListener {
                 {bigTile(R.drawable.ic_mic, "صوت", this::voice),
                  sug != null ? bigTile(R.drawable.ic_star, sug[0], () -> navigateTo(sug[0], sug[1]))
                              : bigTile(R.drawable.ic_fuel, "وقود", () -> openMaps("محطات وقود", false))},
-                {bigTile(R.drawable.ic_play, "تشغيل/إيقاف", () -> mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)),
-                 bigTile(R.drawable.ic_next, "التالي", () -> mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT))}};
+                {bigTile(R.drawable.ic_play, "تشغيل/إيقاف", this::mediaPlayPause),
+                 bigTile(R.drawable.ic_next, "التالي", this::mediaNext)}};
         for (TextView[] r : t) {
             LinearLayout lr = row();
             for (TextView b : r) weighted(lr, b, 1);
@@ -995,26 +1017,73 @@ public class MainActivity extends Activity implements LocationListener {
                 tile(R.drawable.ic_parking, "موقفي", false, this::parkingMenu)));
     }
 
+    /** Phantom Digital Cluster: real GPS speed, heading, signal quality and trip computer only. */
     private void speedCard(LinearLayout c, boolean big, boolean compact) {
-        add(c, title("السرعة"));
-        TextView sv = text("—", big ? 96 : compact ? 52 : 68, pal.fg);
-        sv.setTypeface(LIGHT);
-        speedViews.add(sv);
-        add(c, sv);
-        add(c, text("كم/س", 13, pal.muted));
-        TextView gv = text(gpsStateText(), 12, pal.muted);
-        gpsViews.add(gv);
-        add(c, gv);
+        add(c, title("العدادات"));
+        ClusterView cv = new ClusterView(this);
+        cv.setColors(pal.fg, pal.muted, pal.accent);
+        cv.setStyle(prefs.getInt("clusterStyle", ClusterView.LUXURY));
+        clusters.add(cv);
+        c.addView(cv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(big ? 300 : compact ? 170 : 220)));
+        if (!compact) add(c, buttonRow(
+                button("تصفير الرحلة", false, () -> {
+                    trip.reset(System.currentTimeMillis());
+                    prefs.edit().putString("trip", trip.toJson()).apply();
+                    updateClusters();
+                    toast("تم تصفير عداد الرحلة");
+                }),
+                button(ClusterView.STYLE_NAMES[prefs.getInt("clusterStyle", 0)], false, this::cycleClusterStyle)));
         if (!hasGpsPermission()) add(c, button("تفعيل قراءة الموقع", false, this::requestGps));
         else if (!providerEnabled()) add(c, button("تشغيل الموقع", false, () -> system(Settings.ACTION_LOCATION_SOURCE_SETTINGS)));
     }
 
     private void mediaCard(LinearLayout c, boolean compact) {
-        add(c, title("الوسائط"));
+        mediaShownAvailable = media.available();
+        if (media.available()) {
+            LinearLayout np = row();
+            mediaArt = new ImageView(this);
+            mediaArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            mediaArt.setBackground(shape(ThemeSpec.Colors.withAlpha(pal.fg, 0x14), 0, 10));
+            mediaArt.setClipToOutline(true);
+            mediaArt.setContentDescription("غلاف الألبوم");
+            np.addView(mediaArt, new LinearLayout.LayoutParams(dp(compact ? 48 : 64), dp(compact ? 48 : 64)));
+            LinearLayout tx = column();
+            mediaTitle = text("", compact ? 15 : 17, pal.fg);
+            mediaTitle.setTypeface(MEDIUM);
+            mediaTitle.setGravity(Gravity.START);
+            mediaTitle.setSingleLine(true);
+            mediaTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            mediaSub = text("", 13, pal.muted);
+            mediaSub.setGravity(Gravity.START);
+            mediaSub.setSingleLine(true);
+            mediaSub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            tx.addView(mediaTitle);
+            tx.addView(mediaSub);
+            np.addView(tx, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            add(c, np);
+            mediaBar = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+            mediaBar.setMax(1000);
+            mediaBar.setProgressTintList(android.content.res.ColorStateList.valueOf(pal.accent));
+            mediaBar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(ThemeSpec.Colors.withAlpha(pal.fg, 0x30)));
+            LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
+            bp.setMargins(dp(6), dp(4), dp(6), 0);
+            c.addView(mediaBar, bp);
+            mediaTime = text("", 11, pal.muted);
+            mediaTime.setGravity(Gravity.END);
+            mediaTime.setTextDirection(View.TEXT_DIRECTION_LTR);
+            add(c, mediaTime);
+        } else {
+            add(c, title("الوسائط"));
+            if (!media.hasAccess() && !compact && !prefs.getBoolean("mediaAskOff", false))
+                add(c, button("عرض اسم الأغنية والغلاف", false, this::mediaAccessDialog));
+            else if (media.hasAccess()) add(c, text("لا يوجد تشغيل حالياً", 13, pal.muted));
+        }
+        TextView pt = tile(media.playing ? R.drawable.ic_pause : R.drawable.ic_play, "", true, this::mediaPlayPause);
+        playTiles.add(pt);
         add(c, buttonRow(
-                tile(R.drawable.ic_prev, "", false, () -> mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)),
-                tile(R.drawable.ic_play, "", true, () -> mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)),
-                tile(R.drawable.ic_next, "", false, () -> mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT))));
+                tile(R.drawable.ic_prev, "", false, this::mediaPrevious),
+                pt,
+                tile(R.drawable.ic_next, "", false, this::mediaNext)));
         add(c, buttonRow(
                 tile(R.drawable.ic_vol_down, "", false, () -> volume(AudioManager.ADJUST_LOWER)),
                 tile(R.drawable.ic_vol_up, "", false, () -> volume(AudioManager.ADJUST_RAISE)),
@@ -1324,6 +1393,80 @@ public class MainActivity extends Activity implements LocationListener {
     }
 
     // ------------------------------------------------------------------ media & apps
+    private String musicPackage() {
+        ComponentName c = ComponentName.unflattenFromString(prefs.getString("app_music", ""));
+        return c == null ? "" : c.getPackageName();
+    }
+
+    private void mediaPlayPause() { if (!media.playPause()) mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); }
+
+    private void mediaNext() { if (!media.next()) mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT); }
+
+    private void mediaPrevious() { if (!media.previous()) mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS); }
+
+    /** Called by MediaHub; updates views in place, re-renders only if the card's layout must change. */
+    private void onMediaChanged() {
+        if (released || inFactory || inHub) return;
+        if (media.available() != mediaShownAvailable && (mediaTitle != null || !playTiles.isEmpty())) { render(); return; }
+        if (mediaTitle != null) {
+            mediaTitle.setText(media.title.isEmpty() ? media.appName : media.title);
+            String sub = media.artist.isEmpty() ? media.appName : media.artist + "  •  " + media.appName;
+            mediaSub.setText(sub);
+            if (media.art != null) mediaArt.setImageBitmap(media.art);
+            else mediaArt.setImageDrawable(icon(R.drawable.ic_play, pal.muted, 28));
+        }
+        for (TextView t : playTiles) {
+            Drawable d = icon(media.playing ? R.drawable.ic_pause : R.drawable.ic_play, pal.onAccent, 28);
+            if (d != null) t.setCompoundDrawables(null, d, null, null);
+        }
+        updateMediaProgress();
+        scheduleMediaTick();
+    }
+
+    private void updateMediaProgress() {
+        if (mediaBar == null) return;
+        long pos = media.position();
+        mediaBar.setProgress(MediaMath.permille(pos, media.duration));
+        mediaTime.setText(media.duration > 0
+                ? TripComputer.duration(pos) + " / " + TripComputer.duration(media.duration) : "");
+    }
+
+    private final Runnable mediaTick = new Runnable() {
+        @Override public void run() {
+            updateMediaProgress();
+            scheduleMediaTick();
+        }
+    };
+
+    /** Progress ticks only while something plays and the bar is on screen (ECO: every 5 s). */
+    private void scheduleMediaTick() {
+        h.removeCallbacks(mediaTick);
+        if (media != null && media.playing && mediaBar != null && !released)
+            h.postDelayed(mediaTick, eco() ? 5_000 : 1_000);
+    }
+
+    private void mediaAccessDialog() {
+        showRtl(dialog().setTitle("عرض اسم الأغنية والغلاف")
+                .setMessage("ليظهر اسم المقطع والفنان والغلاف والتقدم، يحتاج PHANTOM إذن «الوصول إلى الإشعارات» من أندرويد.\n\n"
+                        + "• يُستخدم فقط لقراءة جلسات الوسائط (Spotify وYouTube Music وغيرهما).\n"
+                        + "• لا يقرأ PHANTOM نصوص إشعاراتك ولا يخزنها ولا يرسلها لأي جهة.\n"
+                        + "• يمكنك سحب الإذن في أي وقت من نفس الصفحة.\n\n"
+                        + "في الصفحة التالية فعّل PHANTOM DRIVE ثم ارجع.")
+                .setPositiveButton("فتح الإعدادات", (d, w) -> {
+                    if (!tryStart(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)))
+                        toast("هذه الشاشة لا تتيح صفحة الوصول إلى الإشعارات");
+                })
+                .setNeutralButton("لا تسألني", (d, w) -> { prefs.edit().putBoolean("mediaAskOff", true).apply(); render(); })
+                .setNegativeButton("ليس الآن", null));
+    }
+
+    private void cycleClusterStyle() {
+        int s = (prefs.getInt("clusterStyle", 0) + 1) % 3;
+        prefs.edit().putInt("clusterStyle", s).apply();
+        animateNext = true;
+        render();
+    }
+
     private void mediaKey(int code) {
         AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         if (am == null) return;
@@ -1410,6 +1553,8 @@ public class MainActivity extends Activity implements LocationListener {
                 "نظام الساعة: " + (prefs.getBoolean("clock24", false) ? "24 ساعة" : "12 ساعة"),
                 "وضع القيادة المبسّط: " + (prefs.getBoolean("driveMode", false) ? "مفعّل" : "متوقف"),
                 "تشغيل الوضع المبسّط تلقائياً أثناء الحركة: " + (prefs.getBoolean("driveModeAuto", false) ? "مفعّل" : "متوقف"),
+                "شكل العدادات: " + ClusterView.STYLE_NAMES[prefs.getInt("clusterStyle", 0)],
+                "اسم الأغنية والغلاف (إذن الإشعارات): " + (media.hasAccess() ? "مفعّل" : "متوقف"),
                 "حول PHANTOM DRIVE"};
         showRtl(dialog().setTitle("الإعدادات • PHANTOM").setItems(items, (d, j) -> {
             switch (j) {
@@ -1444,6 +1589,8 @@ public class MainActivity extends Activity implements LocationListener {
                 case 17: prefs.edit().putBoolean("clock24", !prefs.getBoolean("clock24", false)).apply(); render(); break;
                 case 18: prefs.edit().putBoolean("driveMode", !prefs.getBoolean("driveMode", false)).apply(); animateNext = true; render(); break;
                 case 19: prefs.edit().putBoolean("driveModeAuto", !prefs.getBoolean("driveModeAuto", false)).apply(); render(); break;
+                case 20: cycleClusterStyle(); break;
+                case 21: prefs.edit().putBoolean("mediaAskOff", false).apply(); mediaAccessDialog(); break;
                 default: about();
             }
         }));
@@ -2067,6 +2214,8 @@ public class MainActivity extends Activity implements LocationListener {
         last = l;
         lastFix = SystemClock.elapsedRealtime();
         safety.onFix(l.hasSpeed(), l.getSpeed(), l.hasAccuracy() ? l.getAccuracy() : 0, lastFix);
+        trip.onFix(l.getLatitude(), l.getLongitude(), l.hasSpeed(), l.getSpeed(), l.hasAccuracy() ? l.getAccuracy() : 0, lastFix);
+        if (lastFix - tripSavedAt > 30_000) { tripSavedAt = lastFix; prefs.edit().putString("trip", trip.toJson()).apply(); }
         refreshLockUi();
         // Remember an approximate position (for offline sunrise/sunset) at most every 10 minutes.
         if (lastFix - lastLocSave > 600_000 || !prefs.contains("lat")) {
@@ -2087,7 +2236,25 @@ public class MainActivity extends Activity implements LocationListener {
         render();
     }
 
+    private String tripLine() {
+        double avg = trip.avgKmh();
+        return String.format(Locale.ROOT, "الرحلة %.1f كم  •  %s  •  متوسط %s", trip.km(),
+                TripComputer.duration(trip.movingMs()), Double.isNaN(avg) ? "—" : Math.round(avg) + " كم/س");
+    }
+
+    private void updateClusters() {
+        if (clusters.isEmpty()) return;
+        long age = SystemClock.elapsedRealtime() - lastFix;
+        boolean fresh = last != null && age <= STALE_MS;
+        float kmh = fresh && last.hasSpeed() ? last.getSpeed() * 3.6f : Float.NaN;
+        float brg = fresh && last.hasBearing() && last.hasSpeed() && last.getSpeed() > 1.5f ? last.getBearing() : Float.NaN;
+        int q = fresh ? TripComputer.gpsQuality(last.hasAccuracy() ? last.getAccuracy() : 0, age) : 0;
+        String line = tripLine();
+        for (ClusterView cv : clusters) cv.setData(kmh, brg, q, line);
+    }
+
     private void updateSpeed() {
+        updateClusters();
         if (last == null || SystemClock.elapsedRealtime() - lastFix > STALE_MS) return;
         setSpeedText(last.hasSpeed() ? String.valueOf(Math.round(last.getSpeed() * 3.6f)) : "—");
         setGpsText("GPS ● " + Math.round(last.getAccuracy()) + " م");

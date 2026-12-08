@@ -30,7 +30,7 @@ public final class ThemeSpec {
         switch (id) {
             case MAP: return "الخريطة الحية";
             case NAV: return "الملاحة";
-            case SPEED: return "السرعة و GPS";
+            case SPEED: return "العدادات والرحلة";
             case MEDIA: return "الوسائط";
             case FAVS: return "المفضلة";
             case CLOCK: return "الساعة";
