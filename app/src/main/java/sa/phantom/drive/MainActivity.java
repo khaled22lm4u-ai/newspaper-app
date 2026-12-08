@@ -76,7 +76,8 @@ public class MainActivity extends Activity implements LocationListener {
     private ThemeSpec.Palette pal;
     private boolean day;
     private float ui = 1f;
-    private boolean inFactory;
+    private boolean inFactory, inHub;
+    private boolean mapFailToastShown;
     private int factoryScroll;
 
     private LocationManager lm;
@@ -108,6 +109,16 @@ public class MainActivity extends Activity implements LocationListener {
         spec = loadSpec();
         loadLogo();
         liveMap = new LiveMap(this);
+        liveMap.setListener(new LiveMap.Listener() {
+            @Override public void onMapLongPress(double lat, double lng) { pickedOnMap(lat, lng); }
+            @Override public void onMapLoadFailed() {
+                if (mapFailToastShown) return;
+                mapFailToastShown = true;
+                toast("تعذر تحميل الخريطة (غالباً لا يوجد إنترنت). الملاحة تعمل عبر " + navAppShortName());
+            }
+        });
+        try { liveMap.setViewMode(LiveMap.ViewMode.valueOf(prefs.getString("mapView", "HEADING"))); }
+        catch (IllegalArgumentException ignored) { }
         try {
             liveMap.setStart(Double.parseDouble(prefs.getString("lat", "24.7136")),
                     Double.parseDouble(prefs.getString("lng", "46.6753")), prefs.contains("lat"));
@@ -224,13 +235,13 @@ public class MainActivity extends Activity implements LocationListener {
         super.onNewIntent(i);
         setIntent(i);
         // HOME pressed while already in front: always return to the main dashboard.
-        if (inFactory) { inFactory = false; render(); }
+        if (inFactory || inHub) { inFactory = false; inHub = false; render(); }
         if (isSplitHost()) handleSplitIntent(i);
     }
 
     @Override
     public void onBackPressed() {
-        if (inFactory) { inFactory = false; render(); return; }
+        if (inFactory || inHub) { inFactory = false; inHub = false; render(); return; }
         // The split dashboard closes normally; the HOME screen ignores Back (avoids a black screen).
         if (isSplitHost()) finish();
     }
@@ -611,7 +622,7 @@ public class MainActivity extends Activity implements LocationListener {
         computeScale();
         clearViewRefs();
         lockedShown = locked();
-        if (liveMap != null) liveMap.setPitch(perf().mapPitch);
+        if (liveMap != null) liveMap.setPitch(mapPitch());
 
         Window w = getWindow();
         w.setStatusBarColor(pal.bg1);
@@ -628,7 +639,7 @@ public class MainActivity extends Activity implements LocationListener {
         outer.setBackground(bg);
         outer.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
 
-        View content = inFactory ? buildFactory() : buildHome();
+        View content = inFactory ? buildFactory() : inHub ? buildHub() : buildHome();
         outer.addView(content, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(outer);
         if (animateNext && perf().motion) {
@@ -920,6 +931,12 @@ public class MainActivity extends Activity implements LocationListener {
 
         // Map controls (top-end)
         LinearLayout ctl = column();
+        ctl.addView(pill(R.drawable.ic_explore, "", false, this::cycleMapView));
+        View gap0 = new View(this); ctl.addView(gap0, new LinearLayout.LayoutParams(1, dp(6)));
+        if (big) {
+            ctl.addView(pill(R.drawable.ic_layers, mapPitch() > 0 ? "3D" : "2D", false, this::toggle3d));
+            View gap3 = new View(this); ctl.addView(gap3, new LinearLayout.LayoutParams(1, dp(6)));
+        }
         ctl.addView(pill(R.drawable.ic_my_location, "", false, () -> liveMap.recenter()));
         View gap1 = new View(this); ctl.addView(gap1, new LinearLayout.LayoutParams(1, dp(6)));
         ctl.addView(pill(R.drawable.ic_add, "", false, () -> liveMap.zoom(true)));
@@ -937,7 +954,7 @@ public class MainActivity extends Activity implements LocationListener {
         final String[] sug = suggestion();
         List<TextView> pills = new ArrayList<>();
         if (sug != null) pills.add(pill(R.drawable.ic_star, sug[0], true, () -> navigateTo(sug[0], sug[1])));
-        pills.add(pill(R.drawable.ic_search, big ? "وجهة" : "", false, () -> ask("الوجهة (عنوان أو إحداثيات)", "", s -> navigateTo(null, s))));
+        pills.add(pill(R.drawable.ic_place, big ? "الوجهات" : "", false, this::openHub));
         pills.add(pill(R.drawable.ic_mic, big ? "صوت" : "", false, this::voice));
         pills.add(pill(R.drawable.ic_home, big ? "المنزل" : "", false, () -> savedPlace("home", "المنزل")));
         pills.add(pill(R.drawable.ic_work, big ? "العمل" : "", false, () -> savedPlace("work", "العمل")));
@@ -965,6 +982,7 @@ public class MainActivity extends Activity implements LocationListener {
             add(c, sb);
         }
         TextView open = button("فتح " + navAppShortName(), sug == null, () -> openMaps("", false));
+        add(c, button("مركز الملاحة", false, this::openHub));
         if (big && sug == null) open.setMinHeight(dp(60));
         add(c, open);
         add(c, buttonRow(
@@ -1457,6 +1475,13 @@ public class MainActivity extends Activity implements LocationListener {
     }
 
     private void routeOptions() {
+        if (!NavQuery.MAPS_PACKAGE.equals(navPackage())) {
+            showRtl(dialog().setTitle("تفضيلات المسار")
+                    .setMessage("تجنّب الرسوم والطرق السريعة والعبّارات يُرسَل فقط إلى Google Maps عبر رابطه الرسمي.\n"
+                            + navAppShortName() + " لا يستقبل هذه التفضيلات من التطبيقات الأخرى؛ اضبطها من داخل إعداداته.")
+                    .setPositiveButton("حسناً", null));
+            return;
+        }
         final String[] labels = {"تجنب الطرق ذات الرسوم", "تجنب الطرق السريعة", "تجنب العبّارات"};
         final char[] codes = {'t', 'h', 'f'};
         String cur = prefs.getString("avoid", "");
@@ -1509,6 +1534,123 @@ public class MainActivity extends Activity implements LocationListener {
                     if (!tryStart(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)))
                         toast("فعّل خيارات المطوّرين: الإعدادات ← حول الجهاز ← اضغط «رقم الإصدار» 7 مرات");
                 }));
+    }
+
+    // ------------------------------------------------------------------ map engine controls
+    private double mapPitch() {
+        PerformanceMode m = perf();
+        if (!m.liveMap) return 0;
+        return prefs.getBoolean("map3d", m == PerformanceMode.ULTRA) ? 45 : 0;
+    }
+
+    private void toggle3d() {
+        prefs.edit().putBoolean("map3d", mapPitch() == 0).apply();
+        liveMap.setPitch(mapPitch());
+        if (liveMap.viewMode() != LiveMap.ViewMode.HEADING) liveMap.setViewMode(LiveMap.ViewMode.HEADING);
+        render();
+    }
+
+    private void cycleMapView() {
+        LiveMap.ViewMode[] v = LiveMap.ViewMode.values();
+        LiveMap.ViewMode next = v[(liveMap.viewMode().ordinal() + 1) % v.length];
+        liveMap.setViewMode(next);
+        prefs.edit().putString("mapView", next.name()).apply();
+        toast(next == LiveMap.ViewMode.HEADING ? "الخريطة تدور مع اتجاه السيارة"
+                : next == LiveMap.ViewMode.NORTH ? "الشمال دائماً للأعلى" : "عرض علوي حر — اضغط «موقعي» للعودة");
+    }
+
+    /** Long-press on the live map: pick a destination (only while stopped). */
+    private void pickedOnMap(double lat, double lng) {
+        if (blockedWhileMoving()) return;
+        final String q = NavQuery.format(lat, lng);
+        showRtl(dialog().setTitle("موقع مختار من الخريطة").setMessage(q)
+                .setPositiveButton("انطلق", (d, w) -> navigateTo("موقع على الخريطة", q))
+                .setNeutralButton("أضف للمفضلة", (d, w) -> {
+                    List<Favorites.Item> favs = Favorites.parse(prefs.getString("favs", ""));
+                    if (favs.size() >= Favorites.MAX) { toast("المفضلة ممتلئة"); return; }
+                    ask("اسم مختصر لهذا الموقع", "", n -> addFav(favs, n, q));
+                })
+                .setNegativeButton("إلغاء", null));
+    }
+
+    /** Navigate to a location link or coordinates copied to the clipboard. */
+    private void pasteLocation() {
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        CharSequence cs = null;
+        if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0)
+            cs = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+        final String text = cs == null ? "" : cs.toString().trim();
+        if (text.isEmpty()) { toast("انسخ رابط موقع (Google Maps أو Waze أو geo:) أو إحداثيات أولاً"); return; }
+        double[] c = NavQuery.coordsFromLink(text);
+        if (c != null) { navigateTo("موقع من رابط", NavQuery.format(c[0], c[1])); return; }
+        if (NavQuery.isGoogleMapsLink(text) && installed(NavQuery.MAPS_PACKAGE)) {
+            // Short links can only be resolved by Google Maps itself (no network calls from PHANTOM).
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(text)).setPackage(NavQuery.MAPS_PACKAGE)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (tryStartFast(i)) return;
+        }
+        toast("لم أجد إحداثيات في النص المنسوخ");
+    }
+
+    // ------------------------------------------------------------------ navigation hub
+    private void openHub() { inHub = true; animateNext = true; render(); }
+
+    private View buildHub() {
+        LinearLayout root = column();
+        root.setPadding(dp(12), dp(4), dp(12), dp(6));
+        LinearLayout bar = row();
+        TextView t = text("مركز الملاحة", 20, pal.fg);
+        t.setTypeface(MEDIUM);
+        t.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        bar.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        bar.addView(text("عبر " + navAppShortName(), 13, pal.muted));
+        TextView back = button("رجوع", true, () -> { inHub = false; animateNext = true; render(); });
+        bar.addView(back, new LinearLayout.LayoutParams(dp(130), ViewGroup.LayoutParams.WRAP_CONTENT));
+        add(root, bar);
+
+        LinearLayout body = column();
+        boolean land = landscape();
+        int cols = land ? 5 : 3;
+        final String[] sug = suggestion();
+        List<View> tiles = new ArrayList<>();
+        if (sug != null) tiles.add(tile(R.drawable.ic_star, sug[0], true, () -> navigateTo(sug[0], sug[1])));
+        tiles.add(tile(R.drawable.ic_home, "المنزل", false, () -> savedPlace("home", "المنزل")));
+        tiles.add(tile(R.drawable.ic_work, "العمل", false, () -> savedPlace("work", "العمل")));
+        tiles.add(tile(R.drawable.ic_fuel, "أقرب وقود", false, () -> openMaps("محطات وقود", false)));
+        tiles.add(tile(R.drawable.ic_restaurant, "مطاعم", false, () -> openMaps("مطاعم", false)));
+        tiles.add(tile(R.drawable.ic_hospital, "مستشفيات", false, () -> openMaps("مستشفى", false)));
+        tiles.add(tile(R.drawable.ic_pharmacy, "صيدليات", false, () -> openMaps("صيدلية", false)));
+        tiles.add(tile(R.drawable.ic_parking, "موقفي", false, this::parkingMenu));
+        tiles.add(tile(R.drawable.ic_search, "بحث", false, () -> ask("الوجهة (عنوان أو إحداثيات)", "", s -> navigateTo(null, s))));
+        tiles.add(tile(R.drawable.ic_mic, "أمر صوتي", false, this::voice));
+        tiles.add(tile(R.drawable.ic_link, "لصق رابط موقع", false, this::pasteLocation));
+        grid(body, tiles, cols);
+
+        List<SmartNav.Entry> hist = SmartNav.parse(prefs.getString("history", ""));
+        if (!hist.isEmpty()) {
+            add(body, section("الوجهات الأخيرة"));
+            List<View> r = new ArrayList<>();
+            for (int k = 0; k < hist.size() && k < (land ? 6 : 4); k++) {
+                final SmartNav.Entry e = hist.get(k);
+                r.add(tile(R.drawable.ic_history, e.name, false, () -> navigateTo(e.name, e.query)));
+            }
+            grid(body, r, land ? 6 : 2);
+        }
+        List<Favorites.Item> favs = Favorites.parse(prefs.getString("favs", ""));
+        add(body, section("المفضلة"));
+        List<View> f = new ArrayList<>();
+        for (int k = 0; k < favs.size() && k < 8; k++) {
+            final Favorites.Item it = favs.get(k);
+            f.add(tile(R.drawable.ic_place, it.name, false, () -> navigateTo(it.name, it.query)));
+        }
+        f.add(tile(R.drawable.ic_add, "إدارة", false, this::favoritesMenu));
+        grid(body, f, land ? 6 : 3);
+        add(body, text(perf().liveMap ? "تلميح: اضغط مطولاً على الخريطة لاختيار وجهة (أثناء التوقف)." : "", 12, pal.muted));
+
+        ScrollView sc = new ScrollView(this);
+        sc.addView(body);
+        root.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        return root;
     }
 
     private void mapsHelp() {

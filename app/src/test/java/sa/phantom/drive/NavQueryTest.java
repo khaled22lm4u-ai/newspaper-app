@@ -67,4 +67,32 @@ public class NavQueryTest {
                 NavQuery.appUri(NavQuery.ORGANIC_PACKAGE, "24.7,46.6", true, ""));
         assertTrue(NavQuery.appUri(NavQuery.MAPS_PACKAGE, "24.7,46.6", true, "t").endsWith("&avoid=t"));
     }
+
+    @Test public void coordinatesFromPastedLinks() {
+        assertArrayEquals(new double[]{24.7136, 46.6753},
+                NavQuery.coordsFromLink("https://www.google.com/maps/place/x/@24.7136,46.6753,15z/data=!3m1"), 1e-9);
+        assertArrayEquals(new double[]{21.4225, 39.8262},
+                NavQuery.coordsFromLink("https://www.google.com/maps/place/Kaaba/@21.4,39.8,17z/data=!4m6!3m5!3d21.4225!4d39.8262"), 1e-9);
+        assertArrayEquals(new double[]{26.4207, 50.0888},
+                NavQuery.coordsFromLink("https://www.google.com/maps/search/?api=1&query=26.4207,50.0888"), 1e-9);
+        assertArrayEquals(new double[]{24.5, 46.5}, NavQuery.coordsFromLink("geo:24.5,46.5?q=24.5,46.5"), 1e-9);
+        assertArrayEquals(new double[]{24.1, 46.2}, NavQuery.coordsFromLink("https://waze.com/ul?ll=24.1%2C46.2&navigate=yes"), 1e-9);
+        assertArrayEquals(new double[]{24.7, 46.6}, NavQuery.coordsFromLink(" 24.7, 46.6 "), 1e-9);
+        assertNull(NavQuery.coordsFromLink("https://maps.app.goo.gl/AbCdEf123"));
+        assertNull(NavQuery.coordsFromLink("مطعم البيك"));
+        assertNull(NavQuery.coordsFromLink(null));
+    }
+
+    @Test public void googleShortLinksRecognised() {
+        assertTrue(NavQuery.isGoogleMapsLink("https://maps.app.goo.gl/AbCdEf123"));
+        assertTrue(NavQuery.isGoogleMapsLink("https://www.google.com.sa/maps/place/x"));
+        assertTrue(!NavQuery.isGoogleMapsLink("https://example.com/maps"));
+    }
+
+    @Test public void zoomFollowsSpeed() {
+        assertTrue(NavQuery.zoomForSpeed(10) > NavQuery.zoomForSpeed(50));
+        assertTrue(NavQuery.zoomForSpeed(50) > NavQuery.zoomForSpeed(100));
+        assertTrue(NavQuery.zoomForSpeed(140) >= 13);
+        assertEquals(16.5, NavQuery.zoomForSpeed(Float.NaN), 0);
+    }
 }

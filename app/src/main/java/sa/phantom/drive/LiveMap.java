@@ -29,6 +29,18 @@ import org.maplibre.android.style.layers.SymbolLayer;
  * whole activity and re-parented on every re-render, so theme changes never reload the map.
  */
 final class LiveMap {
+    /** Follow modes. HEADING = map turns with the car; NORTH = north always up; OVERVIEW = free 2D view. */
+    enum ViewMode { HEADING, NORTH, OVERVIEW }
+
+    interface Listener {
+        /** Long-press on the map (destination picking; the activity enforces the driving lock). */
+        void onMapLongPress(double lat, double lng);
+        /** Style or tiles could not be loaded (usually no internet). */
+        void onMapLoadFailed();
+    }
+
+    private static final long AUTO_RECENTER_MS = 12_000;
+
     static final String STYLE_DAY = "https://tiles.openfreemap.org/styles/positron";
     static final String STYLE_NIGHT = "https://tiles.openfreemap.org/styles/dark";
 
@@ -41,6 +53,10 @@ final class LiveMap {
     private double startLat = 24.7136, startLng = 46.6753, startZoom = 11;
     private boolean following = true;
     private double pitch;
+    private ViewMode mode = ViewMode.HEADING;
+    private double lastZoom = -1;
+    private Listener listener;
+    private final Runnable autoRecenter = this::recenter;
     private boolean failed;
     private int lifecycle; // 0 created, 1 started, 2 resumed
 
@@ -48,12 +64,37 @@ final class LiveMap {
 
     boolean failed() { return failed; }
 
+    void setListener(Listener l) { listener = l; }
+
+    ViewMode viewMode() { return mode; }
+
+    /** Applies a follow mode immediately. */
+    void setViewMode(ViewMode m) {
+        mode = m;
+        following = m != ViewMode.OVERVIEW;
+        lastZoom = -1;
+        if (map == null) return;
+        try {
+            LocationComponent lc = map.getLocationComponent();
+            if (m == ViewMode.OVERVIEW) {
+                if (lc.isLocationComponentActivated()) lc.setCameraMode(CameraMode.NONE);
+                map.animateCamera(CameraUpdateFactory.newCameraPosition(new CameraPosition.Builder()
+                        .target(lastLocation != null ? new LatLng(lastLocation.getLatitude(), lastLocation.getLongitude())
+                                : map.getCameraPosition().target)
+                        .zoom(12.5).tilt(0).bearing(0).build()), 600);
+            } else if (lc.isLocationComponentActivated()) {
+                lc.setCameraMode(m == ViewMode.NORTH ? CameraMode.TRACKING_GPS_NORTH : CameraMode.TRACKING_GPS);
+                lc.tiltWhileTracking(m == ViewMode.NORTH ? 0 : pitch);
+            }
+        } catch (Throwable ignored) { }
+    }
+
     /** Camera tilt while following (0 = flat 2D; ULTRA uses 2.5D). */
     void setPitch(double p) {
         if (p == pitch) return;
         pitch = p;
         if (map != null) {
-            try { map.getLocationComponent().tiltWhileTracking(p); } catch (Throwable ignored) { }
+            try { if (mode == ViewMode.HEADING) map.getLocationComponent().tiltWhileTracking(p); } catch (Throwable ignored) { }
         }
     }
 
@@ -83,6 +124,7 @@ final class LiveMap {
         MapLibre.getInstance(activity);
         view = new MapView(activity);
         view.onCreate(null);
+        view.addOnDidFailLoadingMapListener(msg -> { if (listener != null) listener.onMapLoadFailed(); });
         if (lifecycle >= 1) view.onStart();
         if (lifecycle >= 2) view.onResume();
         view.getMapAsync(m -> {
@@ -97,7 +139,17 @@ final class LiveMap {
             m.setCameraPosition(new CameraPosition.Builder()
                     .target(new LatLng(startLat, startLng)).zoom(startZoom).build());
             m.addOnCameraMoveStartedListener(reason -> {
-                if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) following = false;
+                if (reason != MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) return;
+                // Driver panned the map: stop following, then smart-recenter after a quiet period.
+                following = false;
+                if (view != null) {
+                    view.removeCallbacks(autoRecenter);
+                    if (mode != ViewMode.OVERVIEW) view.postDelayed(autoRecenter, AUTO_RECENTER_MS);
+                }
+            });
+            m.addOnMapLongClickListener(point -> {
+                if (listener != null) listener.onMapLongPress(point.getLatitude(), point.getLongitude());
+                return true;
             });
             if (styleUrl != null) loadStyle(styleUrl);
         });
@@ -145,8 +197,10 @@ final class LiveMap {
                     .useDefaultLocationEngine(false).build());
             lc.setLocationComponentEnabled(true);
             lc.setRenderMode(RenderMode.GPS);
-            if (following) lc.setCameraMode(CameraMode.TRACKING_GPS);
-            lc.tiltWhileTracking(pitch);
+            if (following) {
+                lc.setCameraMode(mode == ViewMode.NORTH ? CameraMode.TRACKING_GPS_NORTH : CameraMode.TRACKING_GPS);
+                lc.tiltWhileTracking(mode == ViewMode.HEADING ? pitch : 0);
+            }
             if (lastLocation != null) lc.forceLocationUpdate(lastLocation);
         } catch (Throwable ignored) { }
     }
@@ -158,18 +212,27 @@ final class LiveMap {
             LocationComponent lc = map.getLocationComponent();
             if (!lc.isLocationComponentActivated()) { enableLocation(style); return; }
             lc.forceLocationUpdate(l);
+            // Speed-based zoom while following; only re-zoom when the band changes (no constant animation).
+            if (following && mode != ViewMode.OVERVIEW && l.hasSpeed()) {
+                double z = NavQuery.zoomForSpeed(l.getSpeed() * 3.6f);
+                if (Math.abs(z - lastZoom) > 0.01) { lastZoom = z; lc.zoomWhileTracking(z); }
+            }
         } catch (Throwable ignored) { }
     }
 
     /** Back to "follow me" after the driver panned the map. */
     void recenter() {
+        if (view != null) view.removeCallbacks(autoRecenter);
+        if (mode == ViewMode.OVERVIEW) mode = ViewMode.HEADING;
         following = true;
+        lastZoom = -1;
         if (map == null) return;
         try {
             LocationComponent lc = map.getLocationComponent();
             if (lc.isLocationComponentActivated()) {
-                lc.setCameraMode(CameraMode.TRACKING_GPS);
-                map.animateCamera(CameraUpdateFactory.zoomTo(16));
+                lc.setCameraMode(mode == ViewMode.NORTH ? CameraMode.TRACKING_GPS_NORTH : CameraMode.TRACKING_GPS);
+                lc.tiltWhileTracking(mode == ViewMode.HEADING ? pitch : 0);
+                lc.zoomWhileTracking(16);
             } else if (lastLocation != null) {
                 map.animateCamera(CameraUpdateFactory.newLatLngZoom(
                         new LatLng(lastLocation.getLatitude(), lastLocation.getLongitude()), 16));
@@ -190,6 +253,7 @@ final class LiveMap {
 
     void onDestroy() {
         if (view != null) {
+            view.removeCallbacks(autoRecenter);
             ViewGroup p = (ViewGroup) view.getParent();
             if (p != null) p.removeView(view);
             view.onDestroy();

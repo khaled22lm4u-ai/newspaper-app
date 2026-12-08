@@ -95,6 +95,54 @@ public final class NavQuery {
         return searchUri(q);
     }
 
+    // ------------------------------------------------------------------ links & map helpers
+    private static final Pattern[] LINK_COORDS = {
+            Pattern.compile("!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)"),          // Google place data
+            Pattern.compile("[?&](?:q|query|destination|daddr|ll)=(-?\\d+(?:\\.\\d+)?)(?:,|%2C)(-?\\d+(?:\\.\\d+)?)"),
+            Pattern.compile("@(-?\\d+(?:\\.\\d+)?),(-?\\d+(?:\\.\\d+)?)"),                 // Google @lat,lng,zoom
+            Pattern.compile("^geo:(-?\\d+(?:\\.\\d+)?),(-?\\d+(?:\\.\\d+)?)"),
+            Pattern.compile("omaps\\.app/[^?]*\\?.*?[?&]?ll=(-?\\d+(?:\\.\\d+)?),(-?\\d+(?:\\.\\d+)?)")};
+
+    /**
+     * Extracts coordinates from a pasted location link (Google Maps, geo:, Waze, Organic Maps)
+     * or plain "lat,lng" text. Short links (maps.app.goo.gl) carry no coordinates → null.
+     */
+    public static double[] coordsFromLink(String text) {
+        if (text == null) return null;
+        String t = text.trim();
+        double[] plain = coords(t);
+        if (plain != null) return plain;
+        for (Pattern p : LINK_COORDS) {
+            Matcher m = p.matcher(t);
+            if (m.find()) {
+                double[] c = coords(m.group(1) + "," + m.group(2));
+                if (c != null && !(c[0] == 0 && c[1] == 0)) return c;
+            }
+        }
+        return null;
+    }
+
+    /** True for Google Maps web/short links that only Google Maps itself can resolve. */
+    public static boolean isGoogleMapsLink(String text) {
+        if (text == null) return false;
+        String t = text.trim().toLowerCase(Locale.ROOT);
+        return t.startsWith("https://maps.app.goo.gl/") || t.startsWith("https://goo.gl/maps/")
+                || t.matches("https://(www\\.)?google\\.[a-z.]+/maps.*") || t.startsWith("https://maps.google.");
+    }
+
+    /** "lat,lng" with 6 decimals, the format every navigation app accepts. */
+    public static String format(double lat, double lng) { return fmt(lat) + "," + fmt(lng); }
+
+    /** Map zoom while following the car: closer in town, wider on highways. */
+    public static double zoomForSpeed(float kmh) {
+        if (kmh < 0 || Float.isNaN(kmh)) return 16.5;
+        if (kmh < 30) return 16.5;
+        if (kmh < 60) return 15.8;
+        if (kmh < 90) return 15.0;
+        if (kmh < 120) return 14.3;
+        return 13.7;
+    }
+
     /** Browser fallback when Google Maps isn't installed. */
     public static String webUrl(String q, boolean navigate) {
         if (q == null || q.trim().isEmpty()) return "https://www.google.com/maps";
