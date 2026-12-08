@@ -15,13 +15,17 @@ import org.junit.Test;
 
 public class ThemeSpecTest {
 
-    @Test public void fifteenUniquePresetsCoverEveryLayout() {
+    @Test public void twelveLuxuryPlusFifteenClassicUniquePresetsCoverEveryLayout() {
+        assertEquals(12, ThemeSpec.luxury().size());
+        assertEquals(15, ThemeSpec.classic().size());
         List<ThemeSpec> ps = ThemeSpec.presets();
-        assertEquals(15, ps.size());
+        assertEquals(27, ps.size());
         Set<String> names = new HashSet<>();
         EnumSet<ThemeSpec.Layout> layouts = EnumSet.noneOf(ThemeSpec.Layout.class);
         for (ThemeSpec p : ps) { names.add(p.name); layouts.add(p.layout); }
-        assertEquals(15, names.size());
+        assertEquals(27, names.size());
+        assertTrue(names.containsAll(java.util.Arrays.asList("Phantom Midnight", "Pure OLED", "Classic Cockpit", "Nordic Minimal")));
+        assertEquals("Phantom Midnight", ThemeSpec.defaults().name);
         assertEquals(EnumSet.allOf(ThemeSpec.Layout.class), layouts);
         assertTrue(names.containsAll(java.util.Arrays.asList("PHANTOM", "MAP FIRST", "DESERT")));
         assertEquals(ThemeSpec.Layout.MAP_FIRST, find(ps, "MAP FIRST").layout);
@@ -113,5 +117,33 @@ public class ThemeSpecTest {
     @Test public void hexParsing() {
         assertEquals(0xFF62D7FF, ThemeSpec.Colors.parseHex("#62d7ff"));
         assertEquals("#62D7FF", ThemeSpec.Colors.hex(0xFF62D7FF));
+    }
+
+    @Test public void dockKeepsSettingsAndLimit() {
+        ThemeSpec t = ThemeSpec.defaults();
+        assertEquals(ThemeSpec.DOCK_MAX, t.visibleDock().size());
+        assertTrue(t.visibleDock().contains(ThemeSpec.D_SETTINGS));
+        t.dockHidden.addAll(ThemeSpec.DOCK_ALL);           // try to hide everything
+        assertEquals(java.util.Collections.singletonList(ThemeSpec.D_SETTINGS), t.visibleDock());
+        t = ThemeSpec.defaults();
+        t.dock.remove(ThemeSpec.D_SETTINGS); t.dock.add(ThemeSpec.D_SETTINGS); // settings last
+        assertTrue(t.visibleDock().contains(ThemeSpec.D_SETTINGS));
+        assertEquals(ThemeSpec.DOCK_MAX, t.visibleDock().size());
+    }
+
+    @Test public void newFieldsRoundTripAndAreValidated() {
+        ThemeSpec t = ThemeSpec.defaults();
+        t.cluster = 2; t.mapSize = 0;
+        java.util.Collections.swap(t.dock, 0, 3);
+        t.dockHidden.add(ThemeSpec.D_PHONE);
+        ThemeSpec r = ThemeSpec.fromJson(t.toJson());
+        assertEquals(2, r.cluster); assertEquals(0, r.mapSize);
+        assertEquals(t.dock, r.dock); assertEquals(t.dockHidden, r.dockHidden);
+        ThemeSpec bad = ThemeSpec.fromJson("{\"cluster\":9,\"mapSize\":-3,\"dock\":[\"rm -rf\",\"nav\"],\"dockHidden\":[\"settings\",\"x\"]}");
+        assertEquals(2, bad.cluster); assertEquals(0, bad.mapSize);
+        assertEquals(ThemeSpec.D_NAV, bad.dock.get(0));
+        assertEquals(ThemeSpec.DOCK_ALL.size(), bad.dock.size());
+        assertTrue(bad.dockHidden.isEmpty());
+        assertTrue(ThemeSpec.defaults().mapWeight() > 1.5f);
     }
 }

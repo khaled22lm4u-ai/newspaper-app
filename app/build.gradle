@@ -8,8 +8,8 @@ android {
         applicationId 'sa.phantom.drive'
         minSdk 23
         targetSdk 34
-        versionCode 9
-        versionName '0.8.0'
+        versionCode 10
+        versionName '0.9.0'
         // Arabic + English only: drops unused framework translations → smaller APK.
         resourceConfigurations += ['ar', 'en']
         // Car head units are ARM; x86_64 is kept so the APK also runs in the PC emulator.

@@ -51,12 +51,56 @@ public final class ThemeSpec {
     public Set<String> hidden = new LinkedHashSet<>();
     /** Economy mode: flat colours, slower GPS polling, no outlines. */
     public boolean economy = false;
+    /** Digital cluster look: 0 luxury, 1 sport, 2 minimal HUD. */
+    public int cluster = 0;
+    /** Live-map share in the PRO layout: 0 = 60%, 1 = 65%, 2 = 70%. */
+    public int mapSize = 1;
+    /** Bottom dock items in order; "settings" can never be removed (safety: always reachable). */
+    public List<String> dock = new ArrayList<>(DOCK_DEFAULT);
+    public Set<String> dockHidden = new LinkedHashSet<>();
+
+    public static final String D_APPS = "apps", D_PHONE = "phone", D_NAV = "nav", D_HUB = "hub",
+            D_THEMES = "themes", D_SETTINGS = "settings", D_MUSIC = "music", D_VOICE = "voice";
+    public static final List<String> DOCK_ALL = Arrays.asList(D_APPS, D_PHONE, D_NAV, D_HUB, D_THEMES, D_SETTINGS, D_MUSIC, D_VOICE);
+    public static final List<String> DOCK_DEFAULT = Arrays.asList(D_APPS, D_PHONE, D_NAV, D_THEMES, D_SETTINGS, D_HUB, D_MUSIC, D_VOICE);
+    public static final int DOCK_MAX = 6;
+
+    public static String dockName(String id) {
+        switch (id) {
+            case D_APPS: return "التطبيقات";
+            case D_PHONE: return "الهاتف";
+            case D_NAV: return "الملاحة";
+            case D_HUB: return "الوجهات";
+            case D_THEMES: return "الثيمات";
+            case D_SETTINGS: return "الإعدادات";
+            case D_MUSIC: return "المشغّل";
+            case D_VOICE: return "أمر صوتي";
+            default: return id;
+        }
+    }
+
+    /** Visible dock items, at most DOCK_MAX, settings always included. */
+    public List<String> visibleDock() {
+        List<String> out = new ArrayList<>();
+        for (String d : dock) if (!dockHidden.contains(d) || D_SETTINGS.equals(d)) out.add(d);
+        while (out.size() > DOCK_MAX) {
+            int drop = out.size() - 1;
+            if (D_SETTINGS.equals(out.get(drop))) drop--;
+            out.remove(drop);
+        }
+        return out;
+    }
+
+    /** Map weight against the side column for the PRO layout. */
+    public float mapWeight() { return mapSize == 0 ? 1.5f : mapSize == 2 ? 2.33f : 1.85f; }
 
     public ThemeSpec copy() {
         ThemeSpec t = new ThemeSpec();
         t.name = name; t.layout = layout; t.bg1 = bg1; t.bg2 = bg2; t.accent = accent;
         t.angle = angle; t.radius = radius; t.size = size;
         t.order = new ArrayList<>(order); t.hidden = new LinkedHashSet<>(hidden); t.economy = economy;
+        t.cluster = cluster; t.mapSize = mapSize;
+        t.dock = new ArrayList<>(dock); t.dockHidden = new LinkedHashSet<>(dockHidden);
         return t;
     }
 
@@ -79,8 +123,43 @@ public final class ThemeSpec {
         return t;
     }
 
-    /** 15 original presets spanning all five layouts. No third-party artwork. */
+    private static ThemeSpec lux(String name, Layout l, int bg1, int bg2, int accent, int angle, int radius, int cluster, int mapSize, String... order) {
+        ThemeSpec t = p(name, l, bg1, bg2, accent, angle, radius, order);
+        t.cluster = cluster;
+        t.mapSize = mapSize;
+        return t;
+    }
+
+    /**
+     * 12 luxury cockpit profiles (v0.9). Inspired by the restraint of premium factory systems,
+     * using only original colour values — no brand names, logos or artwork.
+     */
+    public static List<ThemeSpec> luxury() {
+        List<ThemeSpec> l = new ArrayList<>();
+        l.add(lux("Phantom Midnight", Layout.PRO,       0xFF05080F, 0xFF0C1626, 0xFF6FC8FF, 135, 22, 0, 1, MAP, CLOCK, MEDIA, FAVS));
+        l.add(lux("Executive Black",  Layout.PRO,       0xFF07070A, 0xFF141418, 0xFFD9D9DE, 180, 14, 0, 1, MAP, CLOCK, MEDIA));
+        l.add(lux("Titanium",         Layout.PRO,       0xFF14171B, 0xFF262B31, 0xFFB9C3CE, 90, 16, 2, 1, MAP, SPEED, MEDIA));
+        l.add(lux("Arctic",           Layout.PRO,       0xFF06131E, 0xFF0E2A3F, 0xFF8FE3FF, 135, 24, 0, 2, MAP, CLOCK, FAVS));
+        l.add(lux("Sport GT",         Layout.DASH,      0xFF0B0B0D, 0xFF1C1416, 0xFFFF4D3D, 45, 8, 1, 1, SPEED, MAP, MEDIA, CLOCK));
+        l.add(lux("Crimson",          Layout.PRO,       0xFF12070A, 0xFF2A0F15, 0xFFE0485C, 135, 18, 1, 1, MAP, SPEED, MEDIA));
+        l.add(lux("Emerald",          Layout.PRO,       0xFF041410, 0xFF0B2A21, 0xFF4FD6A0, 135, 20, 0, 1, MAP, CLOCK, MEDIA, FAVS));
+        l.add(lux("Royal Gold",       Layout.PRO,       0xFF0B0906, 0xFF1D1811, 0xFFD8B46A, 180, 18, 0, 1, MAP, CLOCK, MEDIA));
+        l.add(lux("Desert Luxury",    Layout.PRO,       0xFF1A130C, 0xFF35271A, 0xFFE6C08A, 45, 24, 0, 1, MAP, CLOCK, FAVS));
+        l.add(lux("Pure OLED",        Layout.PRO,       0xFF000000, 0xFF000000, 0xFF9AD8FF, 0, 16, 2, 2, MAP, CLOCK, MEDIA));
+        l.add(lux("Classic Cockpit",  Layout.DASH,      0xFF0D0F12, 0xFF1B1F24, 0xFFF2F2F2, 90, 12, 1, 1, SPEED, NAV, MEDIA, CLOCK));
+        l.add(lux("Nordic Minimal",   Layout.MINIMAL,   0xFFEEF1F4, 0xFFDDE3EA, 0xFF2F5D8A, 135, 28, 2, 1, CLOCK, MAP, MEDIA));
+        return l;
+    }
+
+    /** All presets: 12 luxury profiles first, then the 15 classic themes. */
     public static List<ThemeSpec> presets() {
+        List<ThemeSpec> l = luxury();
+        l.addAll(classic());
+        return l;
+    }
+
+    /** 15 original classic presets spanning every layout. No third-party artwork. */
+    public static List<ThemeSpec> classic() {
         List<ThemeSpec> l = new ArrayList<>();
         l.add(p("PHANTOM",       Layout.PRO,       0xFF060B16, 0xFF0E1E33, 0xFF62D7FF, 135, 20, MAP, CLOCK, MEDIA, FAVS));
         l.add(p("MAP FIRST",     Layout.MAP_FIRST, 0xFF07131C, 0xFF0B2A36, 0xFF52F2D0, 90, 16, MAP, NAV, FAVS, MEDIA));
@@ -100,7 +179,7 @@ public final class ThemeSpec {
         return l;
     }
 
-    public static ThemeSpec defaults() { return presets().get(0); }
+    public static ThemeSpec defaults() { return luxury().get(0); }
 
     // ------------------------------------------------------------------ palette
     /** Concrete colours for drawing, derived for day or night. */
@@ -157,6 +236,10 @@ public final class ThemeSpec {
         m.put("order", new ArrayList<Object>(order));
         m.put("hidden", new ArrayList<Object>(hidden));
         m.put("economy", economy);
+        m.put("cluster", cluster);
+        m.put("mapSize", mapSize);
+        m.put("dock", new ArrayList<Object>(dock));
+        m.put("dockHidden", new ArrayList<Object>(dockHidden));
         return MiniJson.write(m);
     }
 
@@ -187,6 +270,19 @@ public final class ThemeSpec {
         if ((v = m.get("radius")) instanceof Number) t.radius = clamp((int) Math.round(((Number) v).doubleValue()), 0, 32);
         if ((v = m.get("size")) instanceof Number) t.size = clamp((int) Math.round(((Number) v).doubleValue()), 0, 2);
         if ((v = m.get("economy")) instanceof Boolean) t.economy = (Boolean) v;
+        if ((v = m.get("cluster")) instanceof Number) t.cluster = clamp((int) Math.round(((Number) v).doubleValue()), 0, 2);
+        if ((v = m.get("mapSize")) instanceof Number) t.mapSize = clamp((int) Math.round(((Number) v).doubleValue()), 0, 2);
+        if ((v = m.get("dock")) instanceof List) {
+            List<String> d = new ArrayList<>();
+            for (Object c : (List<Object>) v) if (c instanceof String && DOCK_ALL.contains(c) && !d.contains(c)) d.add((String) c);
+            for (String c : DOCK_DEFAULT) if (!d.contains(c)) d.add(c);
+            t.dock = d;
+        }
+        if ((v = m.get("dockHidden")) instanceof List) {
+            Set<String> hd = new LinkedHashSet<>();
+            for (Object c : (List<Object>) v) if (c instanceof String && DOCK_ALL.contains(c) && !D_SETTINGS.equals(c)) hd.add((String) c);
+            t.dockHidden = hd;
+        }
         if ((v = m.get("order")) instanceof List) {
             List<String> ord = new ArrayList<>();
             for (Object c : (List<Object>) v) if (c instanceof String && CARDS.contains(c) && !ord.contains(c)) ord.add((String) c);

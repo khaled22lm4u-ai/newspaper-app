@@ -76,7 +76,7 @@ public class MainActivity extends Activity implements LocationListener {
     private ThemeSpec.Palette pal;
     private boolean day;
     private float ui = 1f;
-    private boolean inFactory, inHub;
+    private boolean inFactory, inHub, inDrawer;
     private boolean mapFailToastShown;
     private int factoryScroll;
 
@@ -117,6 +117,10 @@ public class MainActivity extends Activity implements LocationListener {
         lm = (LocationManager) getSystemService(LOCATION_SERVICE);
         spec = loadSpec();
         loadLogo();
+        if (prefs.contains("clusterStyle")) { // 0.8.0 stored the cluster look outside the theme
+            spec.cluster = Math.max(0, Math.min(2, prefs.getInt("clusterStyle", 0)));
+            prefs.edit().remove("clusterStyle").putString("spec", spec.toJson()).apply();
+        }
         media = new MediaHub(this, this::onMediaChanged);
         trip = TripComputer.fromJson(prefs.getString("trip", ""), System.currentTimeMillis());
         liveMap = new LiveMap(this);
@@ -223,6 +227,8 @@ public class MainActivity extends Activity implements LocationListener {
     @Override
     protected void onDestroy() {
         if (liveMap != null) liveMap.onDestroy();
+        io.shutdownNow();
+        if (tts != null) { tts.shutdown(); tts = null; }
         super.onDestroy();
     }
 
@@ -253,13 +259,13 @@ public class MainActivity extends Activity implements LocationListener {
         super.onNewIntent(i);
         setIntent(i);
         // HOME pressed while already in front: always return to the main dashboard.
-        if (inFactory || inHub) { inFactory = false; inHub = false; render(); }
+        if (inFactory || inHub || inDrawer) { inFactory = false; inHub = false; inDrawer = false; render(); }
         if (isSplitHost()) handleSplitIntent(i);
     }
 
     @Override
     public void onBackPressed() {
-        if (inFactory || inHub) { inFactory = false; inHub = false; render(); return; }
+        if (inFactory || inHub || inDrawer) { inFactory = false; inHub = false; inDrawer = false; render(); return; }
         // The split dashboard closes normally; the HOME screen ignores Back (avoids a black screen).
         if (isSplitHost()) finish();
     }
@@ -270,6 +276,7 @@ public class MainActivity extends Activity implements LocationListener {
         // UI_HIDDEN is already handled in onStop (view tree released). Under real pressure,
         // let MapLibre drop its tile caches; the ≤256px logo stays (it is tiny).
         if (level >= TRIM_MEMORY_RUNNING_LOW && liveMap != null) liveMap.onLowMemory();
+        if (level >= TRIM_MEMORY_UI_HIDDEN) iconCache.evictAll(); // icons are cheap to reload
     }
 
     // ------------------------------------------------------------------ state
@@ -632,7 +639,7 @@ public class MainActivity extends Activity implements LocationListener {
     private void clearViewRefs() {
         timeViews.clear(); dateViews.clear(); ampmViews.clear(); hijriViews.clear();
         speedViews.clear(); gpsViews.clear(); netViews.clear(); factoryScrollView = null;
-        clusters.clear(); playTiles.clear();
+        clusters.clear(); playTiles.clear(); drawerAdapter = null;
         mediaTitle = null; mediaSub = null; mediaTime = null; mediaArt = null; mediaBar = null;
     }
 
@@ -660,7 +667,7 @@ public class MainActivity extends Activity implements LocationListener {
         outer.setBackground(bg);
         outer.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
 
-        View content = inFactory ? buildFactory() : inHub ? buildHub() : buildHome();
+        View content = inFactory ? buildFactory() : inHub ? buildHub() : inDrawer ? buildDrawer() : buildHome();
         outer.addView(content, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(outer);
         if (animateNext && perf().motion) {
@@ -670,7 +677,7 @@ public class MainActivity extends Activity implements LocationListener {
         animateNext = false;
         updateClock();
         updateSpeed();
-        if (!inFactory && !inHub) onMediaChanged();
+        if (!inFactory && !inHub && !inDrawer) onMediaChanged();
     }
 
     // ------------------------------------------------------------------ home
@@ -722,14 +729,39 @@ public class MainActivity extends Activity implements LocationListener {
         root.addView(area, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
         // Dock — always visible so settings and apps are never lost.
-        LinearLayout dock = buttonRow(
-                tile(R.drawable.ic_apps, "التطبيقات", false, () -> chooseApp("", "التطبيقات المثبتة", true)),
-                tile(R.drawable.ic_phone, "الهاتف", false, this::phone),
-                tile(R.drawable.ic_navigation, "الملاحة", true, () -> openMaps("", false)),
-                tile(R.drawable.ic_palette, "الثيمات", false, this::openFactory),
-                tile(R.drawable.ic_settings, "الإعدادات", false, this::settings));
-        add(root, dock);
+        List<String> dockIds = spec.visibleDock();
+        TextView[] dockTiles = new TextView[dockIds.size()];
+        for (int k = 0; k < dockTiles.length; k++) dockTiles[k] = dockTile(dockIds.get(k));
+        add(root, buttonRow(dockTiles));
         return root;
+    }
+
+    private int dockIcon(String id) {
+        switch (id) {
+            case ThemeSpec.D_APPS: return R.drawable.ic_apps;
+            case ThemeSpec.D_PHONE: return R.drawable.ic_phone;
+            case ThemeSpec.D_NAV: return R.drawable.ic_navigation;
+            case ThemeSpec.D_HUB: return R.drawable.ic_place;
+            case ThemeSpec.D_THEMES: return R.drawable.ic_palette;
+            case ThemeSpec.D_MUSIC: return R.drawable.ic_play;
+            case ThemeSpec.D_VOICE: return R.drawable.ic_mic;
+            default: return R.drawable.ic_settings;
+        }
+    }
+
+    private TextView dockTile(String id) {
+        Runnable r;
+        switch (id) {
+            case ThemeSpec.D_APPS: r = this::openDrawer; break;
+            case ThemeSpec.D_PHONE: r = this::phone; break;
+            case ThemeSpec.D_NAV: r = () -> openMaps("", false); break;
+            case ThemeSpec.D_HUB: r = this::openHub; break;
+            case ThemeSpec.D_THEMES: r = this::openFactory; break;
+            case ThemeSpec.D_MUSIC: r = () -> chooseApp("music", "اختر مشغل الموسيقى", false); break;
+            case ThemeSpec.D_VOICE: r = this::voice; break;
+            default: r = this::settings;
+        }
+        return tile(dockIcon(id), ThemeSpec.dockName(id), ThemeSpec.D_NAV.equals(id), r);
     }
 
     private View arrange(List<String> ids, boolean land) {
@@ -762,7 +794,7 @@ public class MainActivity extends Activity implements LocationListener {
                 // Hero map (or first card) + a slim information column.
                 area = row();
                 String hero = ids.contains(ThemeSpec.MAP) ? ThemeSpec.MAP : ids.get(0);
-                weighted(area, card(hero, true, false, true), 1.85f);
+                weighted(area, card(hero, true, false, true), spec.mapWeight());
                 List<String> rest = new ArrayList<>(ids);
                 rest.remove(hero);
                 if (!rest.isEmpty()) {
@@ -975,7 +1007,11 @@ public class MainActivity extends Activity implements LocationListener {
         LinearLayout bottom = row();
         final String[] sug = suggestion();
         List<TextView> pills = new ArrayList<>();
-        if (sug != null) pills.add(pill(R.drawable.ic_star, sug[0], true, () -> navigateTo(sug[0], sug[1])));
+        if (sug != null) {
+            TextView sugPill = pill(R.drawable.ic_star, sug[0], true, () -> navigateTo(sug[0], sug[1]));
+            sugPill.setOnLongClickListener(v -> suggestionMenu(sug));
+            pills.add(sugPill);
+        }
         pills.add(pill(R.drawable.ic_place, big ? "الوجهات" : "", false, this::openHub));
         pills.add(pill(R.drawable.ic_mic, big ? "صوت" : "", false, this::voice));
         pills.add(pill(R.drawable.ic_home, big ? "المنزل" : "", false, () -> savedPlace("home", "المنزل")));
@@ -998,10 +1034,12 @@ public class MainActivity extends Activity implements LocationListener {
         final String[] sug = suggestion();
         if (sug != null) {
             TextView sb = button(sug[0] + " — انطلق", true, () -> navigateTo(sug[0], sug[1]));
+            sb.setOnLongClickListener(v -> suggestionMenu(sug));
             Drawable st = icon(R.drawable.ic_star, pal.onAccent, 20);
             if (st != null) { sb.setCompoundDrawablesRelative(st, null, null, null); sb.setCompoundDrawablePadding(dp(6)); }
             if (big) sb.setMinHeight(dp(60));
             add(c, sb);
+            add(c, text(sug[2] + " • اضغط مطولاً للخيارات", 11, pal.muted));
         }
         TextView open = button("فتح " + navAppShortName(), sug == null, () -> openMaps("", false));
         add(c, button("مركز الملاحة", false, this::openHub));
@@ -1022,7 +1060,7 @@ public class MainActivity extends Activity implements LocationListener {
         add(c, title("العدادات"));
         ClusterView cv = new ClusterView(this);
         cv.setColors(pal.fg, pal.muted, pal.accent);
-        cv.setStyle(prefs.getInt("clusterStyle", ClusterView.LUXURY));
+        cv.setStyle(spec.cluster);
         clusters.add(cv);
         c.addView(cv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(big ? 300 : compact ? 170 : 220)));
         if (!compact) add(c, buttonRow(
@@ -1032,7 +1070,7 @@ public class MainActivity extends Activity implements LocationListener {
                     updateClusters();
                     toast("تم تصفير عداد الرحلة");
                 }),
-                button(ClusterView.STYLE_NAMES[prefs.getInt("clusterStyle", 0)], false, this::cycleClusterStyle)));
+                button(ClusterView.STYLE_NAMES[spec.cluster], false, this::cycleClusterStyle)));
         if (!hasGpsPermission()) add(c, button("تفعيل قراءة الموقع", false, this::requestGps));
         else if (!providerEnabled()) add(c, button("تشغيل الموقع", false, () -> system(Settings.ACTION_LOCATION_SOURCE_SETTINGS)));
     }
@@ -1171,16 +1209,38 @@ public class MainActivity extends Activity implements LocationListener {
     }
 
     /** {name, query} of the most likely destination now, or null. Learned first, then simple rules. */
+    /** {name, query, reason} of the most likely destination now, or null (disabled / dismissed / none). */
     private String[] suggestion() {
+        if (prefs.getBoolean("smartOff", false)) return null;
         Calendar c = Calendar.getInstance();
         int hour = c.get(Calendar.HOUR_OF_DAY), dow = c.get(Calendar.DAY_OF_WEEK);
+        String[] r = null;
         SmartNav.Entry e = SmartNav.suggest(SmartNav.parse(prefs.getString("history", "")), System.currentTimeMillis(), hour, dow);
-        if (e != null) return new String[]{e.name, e.query};
-        boolean weekend = SmartNav.weekend(dow);
-        String work = prefs.getString("work", ""), home = prefs.getString("home", "");
-        if (!weekend && hour >= 6 && hour < 10 && !work.isEmpty()) return new String[]{"العمل", work};
-        if (hour >= 15 && hour < 23 && !home.isEmpty()) return new String[]{"المنزل", home};
-        return null;
+        if (e != null) r = new String[]{e.name, e.query, SmartNav.REASON_LEARNED};
+        else {
+            boolean weekend = SmartNav.weekend(dow);
+            String work = prefs.getString("work", ""), home = prefs.getString("home", "");
+            if (!weekend && hour >= 6 && hour < 10 && !work.isEmpty()) r = new String[]{"العمل", work, "صباح يوم عمل"};
+            else if (hour >= 15 && hour < 23 && !home.isEmpty()) r = new String[]{"المنزل", home, "العودة إلى المنزل مساءً"};
+        }
+        if (r != null && dismissKey(r[1]).equals(prefs.getString("sugDismiss", ""))) return null;
+        return r;
+    }
+
+    /** A dismissal lasts for the current time slot of today only. */
+    private String dismissKey(String q) {
+        Calendar c = Calendar.getInstance();
+        return q + "|" + c.get(Calendar.DAY_OF_YEAR) + "|" + SmartNav.bucket(c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.DAY_OF_WEEK));
+    }
+
+    /** Long-press on any suggestion: why, not now, turn off, forget learning. */
+    private boolean suggestionMenu(final String[] sug) {
+        showRtl(dialog().setTitle("اقتراح: " + sug[0]).setMessage("السبب: " + sug[2]
+                        + "\n\nالاقتراحات محلية بالكامل: قواعد بسيطة وإحصاء رحلاتك على هذه الشاشة فقط، وليست ذكاءً اصطناعياً سحابياً. لا يُفتح أي تطبيق دون ضغطك.")
+                .setPositiveButton("ليس الآن", (d, w) -> { prefs.edit().putString("sugDismiss", dismissKey(sug[1])).apply(); render(); })
+                .setNeutralButton("إيقاف الاقتراحات", (d, w) -> { prefs.edit().putBoolean("smartOff", true).apply(); toast("أُوقفت الاقتراحات — تُعاد من الإعدادات"); render(); })
+                .setNegativeButton("مسح سجل التعلم", (d, w) -> { prefs.edit().remove("history").apply(); toast("مُسح سجل التعلم"); render(); }));
+        return true;
     }
 
     private void handleVoice(String said) {
@@ -1189,14 +1249,24 @@ public class MainActivity extends Activity implements LocationListener {
         for (Favorites.Item f : favs) names.add(f.name);
         SmartNav.Command cmd = SmartNav.parseVoice(said, names);
         switch (cmd.kind) {
-            case HOME: savedPlace("home", "المنزل"); break;
-            case WORK: savedPlace("work", "العمل"); break;
+            case HOME: reply("إلى المنزل"); savedPlace("home", "المنزل"); break;
+            case WORK: reply("إلى العمل"); savedPlace("work", "العمل"); break;
             case PARKING: {
                 String p = prefs.getString("parking", "");
                 if (p.isEmpty()) toast("لا يوجد موقع وقوف محفوظ"); else openMaps(p, true);
                 break;
             }
-            case FUEL: openMaps("محطات وقود", false); break;
+            case FUEL: reply("أقرب محطات الوقود"); openMaps("محطات وقود", false); break;
+            case OPEN_MAPS: reply("فتح " + navAppShortName()); openMaps("", false); break;
+            case OPEN_APPS: openDrawer(); break;
+            case PLAY: if (!media.playing) mediaPlayPause(); break;
+            case PAUSE: if (media.playing || !media.available()) mediaPlayPause(); break;
+            case NEXT: mediaNext(); break;
+            case PREVIOUS: mediaPrevious(); break;
+            case VOLUME_UP: volume(AudioManager.ADJUST_RAISE); volume(AudioManager.ADJUST_RAISE); break;
+            case VOLUME_DOWN: volume(AudioManager.ADJUST_LOWER); volume(AudioManager.ADJUST_LOWER); break;
+            case NIGHT_MODE: prefs.edit().putInt("daynight", SunTimes.NIGHT).apply(); animateNext = true; render(); reply("الوضع الليلي"); break;
+            case DAY_MODE: prefs.edit().putInt("daynight", SunTimes.DAY).apply(); animateNext = true; render(); reply("الوضع النهاري"); break;
             case FAVORITE:
                 for (Favorites.Item f : favs) if (f.name.equals(cmd.text)) { navigateTo(f.name, f.query); return; }
                 break;
@@ -1313,6 +1383,9 @@ public class MainActivity extends Activity implements LocationListener {
         Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-SA");
+        // Prefer on-device recognition when the platform reports it (no audio leaves the car).
+        if (Build.VERSION.SDK_INT >= 31 && android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this))
+            i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
         i.putExtra(RecognizerIntent.EXTRA_PROMPT, "مثال: خذني البيت • ودني الدوام • أقرب بنزين • وين سيارتي");
         try { startActivityForResult(i, REQ_VOICE); }
         catch (ActivityNotFoundException e) {
@@ -1406,7 +1479,7 @@ public class MainActivity extends Activity implements LocationListener {
 
     /** Called by MediaHub; updates views in place, re-renders only if the card's layout must change. */
     private void onMediaChanged() {
-        if (released || inFactory || inHub) return;
+        if (released || inFactory || inHub || inDrawer) return;
         if (media.available() != mediaShownAvailable && (mediaTitle != null || !playTiles.isEmpty())) { render(); return; }
         if (mediaTitle != null) {
             mediaTitle.setText(media.title.isEmpty() ? media.appName : media.title);
@@ -1461,10 +1534,35 @@ public class MainActivity extends Activity implements LocationListener {
     }
 
     private void cycleClusterStyle() {
-        int s = (prefs.getInt("clusterStyle", 0) + 1) % 3;
-        prefs.edit().putInt("clusterStyle", s).apply();
-        animateNext = true;
-        render();
+        ThemeSpec n = spec.copy();
+        n.cluster = (n.cluster + 1) % 3;
+        apply(n);
+    }
+
+    // ------------------------------------------------------------------ short Arabic voice replies (optional)
+    private android.speech.tts.TextToSpeech tts;
+    private boolean ttsReady;
+
+    /** Speaks a short confirmation when enabled and an Arabic TTS engine exists. Initialised lazily. */
+    private void reply(final String text) {
+        if (!prefs.getBoolean("voiceReplies", false)) return;
+        if (tts == null) {
+            tts = new android.speech.tts.TextToSpeech(this, status -> {
+                if (status != android.speech.tts.TextToSpeech.SUCCESS || tts == null) return;
+                int r = tts.setLanguage(new Locale("ar"));
+                ttsReady = r != android.speech.tts.TextToSpeech.LANG_MISSING_DATA && r != android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED;
+                if (ttsReady) tts.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "phantom");
+                else toast("لا يوجد محرك نطق عربي في هذه الشاشة");
+            });
+            return;
+        }
+        if (ttsReady) tts.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "phantom");
+    }
+
+    private String voiceStatus() {
+        if (!android.speech.SpeechRecognizer.isRecognitionAvailable(this)) return "غير متوفر";
+        if (Build.VERSION.SDK_INT >= 31 && android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) return "على الجهاز (دون إنترنت)";
+        return "متوفر (قد يحتاج إنترنت)";
     }
 
     private void mediaKey(int code) {
@@ -1553,8 +1651,10 @@ public class MainActivity extends Activity implements LocationListener {
                 "نظام الساعة: " + (prefs.getBoolean("clock24", false) ? "24 ساعة" : "12 ساعة"),
                 "وضع القيادة المبسّط: " + (prefs.getBoolean("driveMode", false) ? "مفعّل" : "متوقف"),
                 "تشغيل الوضع المبسّط تلقائياً أثناء الحركة: " + (prefs.getBoolean("driveModeAuto", false) ? "مفعّل" : "متوقف"),
-                "شكل العدادات: " + ClusterView.STYLE_NAMES[prefs.getInt("clusterStyle", 0)],
+                "شكل العدادات: " + ClusterView.STYLE_NAMES[spec.cluster],
                 "اسم الأغنية والغلاف (إذن الإشعارات): " + (media.hasAccess() ? "مفعّل" : "متوقف"),
+                "الاقتراحات الذكية: " + (prefs.getBoolean("smartOff", false) ? "متوقفة" : "مفعّلة"),
+                "ردود صوتية قصيرة (التعرف الصوتي: " + voiceStatus() + "): " + (prefs.getBoolean("voiceReplies", false) ? "مفعّلة" : "متوقفة"),
                 "حول PHANTOM DRIVE"};
         showRtl(dialog().setTitle("الإعدادات • PHANTOM").setItems(items, (d, j) -> {
             switch (j) {
@@ -1591,6 +1691,8 @@ public class MainActivity extends Activity implements LocationListener {
                 case 19: prefs.edit().putBoolean("driveModeAuto", !prefs.getBoolean("driveModeAuto", false)).apply(); render(); break;
                 case 20: cycleClusterStyle(); break;
                 case 21: prefs.edit().putBoolean("mediaAskOff", false).apply(); mediaAccessDialog(); break;
+                case 22: prefs.edit().putBoolean("smartOff", !prefs.getBoolean("smartOff", false)).remove("sugDismiss").apply(); render(); break;
+                case 23: prefs.edit().putBoolean("voiceReplies", !prefs.getBoolean("voiceReplies", false)).apply(); reply("تم تفعيل الردود الصوتية"); break;
                 default: about();
             }
         }));
@@ -1739,6 +1841,198 @@ public class MainActivity extends Activity implements LocationListener {
         toast("لم أجد إحداثيات في النص المنسوخ");
     }
 
+    // ------------------------------------------------------------------ app drawer
+    private static final class AppEntry {
+        final String label, id; final ComponentName cn; final int category;
+        AppEntry(String label, ComponentName cn, int category) { this.label = label; this.cn = cn; this.id = cn.flattenToString(); this.category = category; }
+    }
+
+    private List<AppEntry> allApps = new ArrayList<>();
+    private final java.util.concurrent.ExecutorService io = java.util.concurrent.Executors.newSingleThreadExecutor();
+    /** Bounded icon cache (~4 MB) so a 2 GB head unit never balloons. */
+    private final android.util.LruCache<String, Bitmap> iconCache = new android.util.LruCache<String, Bitmap>(4 * 1024 * 1024) {
+        @Override protected int sizeOf(String k, Bitmap b) { return b.getByteCount(); }
+    };
+    private final java.util.Set<String> iconLoading = new java.util.HashSet<>();
+    private String drawerQuery = "", drawerFilter = "all";
+    private boolean drawerShowHidden;
+    private android.widget.BaseAdapter drawerAdapter;
+    private final List<AppEntry> drawerItems = new ArrayList<>();
+
+    private void openDrawer() { inDrawer = true; animateNext = true; drawerQuery = ""; loadApps(); render(); }
+
+    private void loadApps() {
+        final PackageManager pm = getPackageManager();
+        io.execute(() -> {
+            Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+            List<AppEntry> out = new ArrayList<>();
+            for (ResolveInfo r : pm.queryIntentActivities(q, 0)) {
+                if (r.activityInfo.packageName.equals(getPackageName())) continue;
+                int cat = Build.VERSION.SDK_INT >= 26 ? r.activityInfo.applicationInfo.category : -1;
+                out.add(new AppEntry(r.loadLabel(pm).toString(), new ComponentName(r.activityInfo.packageName, r.activityInfo.name), cat));
+            }
+            Collections.sort(out, (a, b) -> String.CASE_INSENSITIVE_ORDER.compare(a.label, b.label));
+            h.post(() -> { allApps = out; refreshDrawer(); });
+        });
+    }
+
+    private List<String> appList(String key, int max) { return AppLists.parse(prefs.getString(key, ""), max); }
+
+    private void refreshDrawer() {
+        if (drawerAdapter == null) return;
+        List<String> fav = appList("favApps", AppLists.MAX_FAV), recent = appList("recentApps", AppLists.MAX_RECENT),
+                hidden = appList("hiddenApps", AppLists.MAX_HIDDEN);
+        drawerItems.clear();
+        List<AppEntry> pool = new ArrayList<>();
+        if ("recent".equals(drawerFilter)) {
+            for (String id : recent) for (AppEntry e : allApps) if (e.id.equals(id)) pool.add(e);
+        } else {
+            for (String id : fav) for (AppEntry e : allApps) if (e.id.equals(id)) pool.add(e);   // favourites first
+            if (!"fav".equals(drawerFilter)) for (AppEntry e : allApps) if (!fav.contains(e.id)) pool.add(e);
+        }
+        for (AppEntry e : pool) {
+            if (hidden.contains(e.id) != drawerShowHidden) continue;
+            if ("maps".equals(drawerFilter) && e.category != 6) continue;       // ApplicationInfo.CATEGORY_MAPS
+            if ("audio".equals(drawerFilter) && e.category != 1) continue;      // ApplicationInfo.CATEGORY_AUDIO
+            if (AppLists.matches(e.label, drawerQuery)) drawerItems.add(e);
+        }
+        drawerAdapter.notifyDataSetChanged();
+    }
+
+    private void loadIcon(final AppEntry e) {
+        if (iconLoading.contains(e.id)) return;
+        iconLoading.add(e.id);
+        final PackageManager pm = getPackageManager();
+        final int size = dp(48);
+        io.execute(() -> {
+            Bitmap b = null;
+            try {
+                Drawable d = pm.getActivityIcon(e.cn);
+                b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+                android.graphics.Canvas c = new android.graphics.Canvas(b);
+                d.setBounds(0, 0, size, size);
+                d.draw(c);
+            } catch (Exception ignored) { }
+            final Bitmap res = b;
+            h.post(() -> {
+                iconLoading.remove(e.id);
+                if (res != null) iconCache.put(e.id, res);
+                if (drawerAdapter != null) drawerAdapter.notifyDataSetChanged();
+            });
+        });
+    }
+
+    private void launchFromDrawer(AppEntry e) {
+        prefs.edit().putString("recentApps", AppLists.write(AppLists.touch(appList("recentApps", AppLists.MAX_RECENT), e.id))).apply();
+        launchComponent(e.cn);
+    }
+
+    private void appMenu(final AppEntry e) {
+        if (blockedWhileMoving()) return;
+        final boolean fav = appList("favApps", AppLists.MAX_FAV).contains(e.id);
+        final boolean hidden = appList("hiddenApps", AppLists.MAX_HIDDEN).contains(e.id);
+        String[] items = {fav ? "إزالة من المفضلة" : "تثبيت في المفضلة", hidden ? "إظهار في القائمة" : "إخفاء من قائمة PHANTOM", "معلومات التطبيق"};
+        showRtl(dialog().setTitle(e.label).setItems(items, (d, j) -> {
+            if (j == 0) prefs.edit().putString("favApps", AppLists.write(AppLists.toggle(appList("favApps", AppLists.MAX_FAV), e.id, AppLists.MAX_FAV))).apply();
+            else if (j == 1) prefs.edit().putString("hiddenApps", AppLists.write(AppLists.toggle(appList("hiddenApps", AppLists.MAX_HIDDEN), e.id, AppLists.MAX_HIDDEN))).apply();
+            else tryStart(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + e.cn.getPackageName())));
+            refreshDrawer();
+        }));
+    }
+
+    private View buildDrawer() {
+        LinearLayout root = column();
+        root.setPadding(dp(12), dp(4), dp(12), dp(6));
+        LinearLayout bar = row();
+        TextView t = text("التطبيقات", 20, pal.fg);
+        t.setTypeface(MEDIUM);
+        bar.addView(t);
+        final EditText search = new EditText(this);
+        search.setSingleLine(true);
+        search.setText(drawerQuery);
+        search.setTextColor(pal.fg);
+        search.setHintTextColor(pal.muted);
+        search.setTextDirection(View.TEXT_DIRECTION_ANY_RTL);
+        search.setBackground(shape(ThemeSpec.Colors.withAlpha(pal.fg, 0x12), 0, 14));
+        search.setPadding(dp(14), dp(8), dp(14), dp(8));
+        boolean lockedNow = locked();
+        search.setEnabled(!lockedNow);
+        search.setHint(lockedNow ? "البحث متاح أثناء التوقف" : "بحث عن تطبيق");
+        search.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence a, int b, int c, int d) { }
+            @Override public void onTextChanged(CharSequence a, int b, int c, int d) { }
+            @Override public void afterTextChanged(android.text.Editable e) { drawerQuery = e.toString(); refreshDrawer(); }
+        });
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        sp.setMargins(dp(10), 0, dp(10), 0);
+        bar.addView(search, sp);
+        bar.addView(button("رجوع", true, () -> { inDrawer = false; animateNext = true; render(); }),
+                new LinearLayout.LayoutParams(dp(120), ViewGroup.LayoutParams.WRAP_CONTENT));
+        add(root, bar);
+
+        LinearLayout chips = row();
+        String[][] filters = Build.VERSION.SDK_INT >= 26
+                ? new String[][]{{"all", "الكل"}, {"fav", "المفضلة"}, {"recent", "الأخيرة"}, {"maps", "الملاحة"}, {"audio", "الصوت"}}
+                : new String[][]{{"all", "الكل"}, {"fav", "المفضلة"}, {"recent", "الأخيرة"}};
+        for (final String[] f : filters) {
+            TextView c = chip(f[1], f[0].equals(drawerFilter), () -> { drawerFilter = f[0]; render(); });
+            chips.addView(c, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        }
+        int hiddenCount = appList("hiddenApps", AppLists.MAX_HIDDEN).size();
+        if (hiddenCount > 0 || drawerShowHidden)
+            chips.addView(chip(drawerShowHidden ? "رجوع للقائمة" : "المخفية (" + hiddenCount + ")", drawerShowHidden,
+                    () -> { drawerShowHidden = !drawerShowHidden; render(); }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
+        add(root, chips);
+
+        android.widget.GridView grid = new android.widget.GridView(this);
+        Configuration cf = getResources().getConfiguration();
+        grid.setNumColumns(Math.max(3, Math.min(8, Math.round(cf.screenWidthDp / (130f * Math.max(ui, 0.8f))))));
+        grid.setVerticalSpacing(dp(6));
+        grid.setHorizontalSpacing(dp(6));
+        grid.setSelector(new android.graphics.drawable.ColorDrawable(0));
+        final int cellH = dp(108);
+        drawerAdapter = new android.widget.BaseAdapter() {
+            @Override public int getCount() { return drawerItems.size(); }
+            @Override public Object getItem(int i) { return drawerItems.get(i); }
+            @Override public long getItemId(int i) { return i; }
+            @Override public View getView(int i, View cv, ViewGroup parent) {
+                LinearLayout cell;
+                ImageView iv;
+                TextView tv;
+                if (cv == null) {
+                    cell = column();
+                    cell.setGravity(Gravity.CENTER);
+                    cell.setMinimumHeight(cellH);
+                    cell.setBackground(shape(ThemeSpec.Colors.withAlpha(pal.fg, 0x0C), 0, 16));
+                    iv = new ImageView(MainActivity.this);
+                    cell.addView(iv, new LinearLayout.LayoutParams(dp(48), dp(48)));
+                    tv = text("", 13, pal.fg);
+                    tv.setMaxLines(2);
+                    tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    cell.addView(tv);
+                    cell.setLayoutParams(new android.widget.AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cellH));
+                } else {
+                    cell = (LinearLayout) cv;
+                    iv = (ImageView) cell.getChildAt(0);
+                    tv = (TextView) cell.getChildAt(1);
+                }
+                AppEntry e = drawerItems.get(i);
+                tv.setText(e.label);
+                Bitmap b = iconCache.get(e.id);
+                if (b != null) iv.setImageBitmap(b);
+                else { iv.setImageDrawable(icon(R.drawable.ic_apps, pal.muted, 40)); loadIcon(e); }
+                return cell;
+            }
+        };
+        grid.setAdapter(drawerAdapter);
+        grid.setOnItemClickListener((a, v, i, id) -> launchFromDrawer(drawerItems.get(i)));
+        grid.setOnItemLongClickListener((a, v, i, id) -> { appMenu(drawerItems.get(i)); return true; });
+        root.addView(grid, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        add(root, text(lockedNow ? "إدارة التطبيقات متاحة أثناء التوقف" : "اضغط مطولاً على تطبيق: تثبيت في المفضلة، إخفاء، معلومات", 12, pal.muted));
+        refreshDrawer();
+        return root;
+    }
+
     // ------------------------------------------------------------------ navigation hub
     private void openHub() { inHub = true; animateNext = true; render(); }
 
@@ -1760,7 +2054,11 @@ public class MainActivity extends Activity implements LocationListener {
         int cols = land ? 5 : 3;
         final String[] sug = suggestion();
         List<View> tiles = new ArrayList<>();
-        if (sug != null) tiles.add(tile(R.drawable.ic_star, sug[0], true, () -> navigateTo(sug[0], sug[1])));
+        if (sug != null) {
+            TextView st = tile(R.drawable.ic_star, sug[0], true, () -> navigateTo(sug[0], sug[1]));
+            st.setOnLongClickListener(v -> suggestionMenu(sug));
+            tiles.add(st);
+        }
         tiles.add(tile(R.drawable.ic_home, "المنزل", false, () -> savedPlace("home", "المنزل")));
         tiles.add(tile(R.drawable.ic_work, "العمل", false, () -> savedPlace("work", "العمل")));
         tiles.add(tile(R.drawable.ic_fuel, "أقرب وقود", false, () -> openMaps("محطات وقود", false)));
@@ -1900,18 +2198,24 @@ public class MainActivity extends Activity implements LocationListener {
         add(body, prev);
 
         // Presets
-        add(body, section("الثيمات الجاهزة (15)"));
-        List<View> sw = new ArrayList<>();
-        for (final ThemeSpec p : ThemeSpec.presets()) {
-            boolean sel = p.name.equals(spec.name);
-            sw.add(swatch(p.bg1, p.bg2, sel ? p.accent : ThemeSpec.Colors.withAlpha(p.accent, 0x66),
-                    (sel ? "✓ " : "") + p.name + "\n" + p.layout.ar, () -> {
-                        ThemeSpec n = p.copy();
-                        n.economy = spec.economy;
-                        applyKeepScroll(n);
-                    }));
+        add(body, section("الملفات الفاخرة (12)"));
+        grid(body, presetSwatches(ThemeSpec.luxury()), cols);
+        add(body, section("الثيمات الكلاسيكية (15)"));
+        grid(body, presetSwatches(ThemeSpec.classic()), cols);
+        add(body, text("كل ملف له نسخة نهارية وليلية مترابطة تُشتق تلقائياً.", 12, pal.muted));
+
+        add(body, section("شكل العدادات وحجم الخريطة"));
+        List<View> cl = new ArrayList<>();
+        for (int k = 0; k < 3; k++) {
+            final int st = k;
+            cl.add(chip(ClusterView.STYLE_NAMES[k], spec.cluster == k, () -> { ThemeSpec n = spec.copy(); n.cluster = st; applyKeepScroll(n); }));
         }
-        grid(body, sw, cols);
+        String[] ms = {"خريطة 60%", "خريطة 65%", "خريطة 70%"};
+        for (int k = 0; k < 3; k++) {
+            final int sz = k;
+            cl.add(chip(ms[k], spec.mapSize == k, () -> { ThemeSpec n = spec.copy(); n.mapSize = sz; applyKeepScroll(n); }));
+        }
+        grid(body, cl, land ? 6 : 3);
 
         // Layout
         add(body, section("التخطيط"));
@@ -1976,6 +2280,28 @@ public class MainActivity extends Activity implements LocationListener {
             add(body, r);
         }
 
+        // Dock order & visibility
+        add(body, section("الشريط السفلي (حتى " + ThemeSpec.DOCK_MAX + " أزرار)"));
+        for (int k = 0; k < spec.dock.size(); k++) {
+            final int idx = k;
+            final String id = spec.dock.get(k);
+            final boolean fixed = ThemeSpec.D_SETTINGS.equals(id);
+            final boolean shown = fixed || !spec.dockHidden.contains(id);
+            LinearLayout r = row();
+            TextView name = text((k + 1) + ". " + ThemeSpec.dockName(id), 16, shown ? pal.fg : pal.muted);
+            name.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            r.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2));
+            r.addView(chip("▲", false, () -> moveDock(idx, -1)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            r.addView(chip("▼", false, () -> moveDock(idx, 1)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            r.addView(chip(fixed ? "ثابت" : shown ? "ظاهر" : "مخفي", shown && !fixed, () -> {
+                if (fixed) { toast("زر الإعدادات يبقى ظاهراً دائماً"); return; }
+                ThemeSpec n = spec.copy();
+                if (shown) n.dockHidden.add(id); else n.dockHidden.remove(id);
+                applyKeepScroll(n);
+            }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f));
+            add(body, r);
+        }
+
         // Logo, performance, day/night
         add(body, section("شعار السيارة"));
         add(body, buttonRow(
@@ -2017,6 +2343,30 @@ public class MainActivity extends Activity implements LocationListener {
         prefs.edit().putInt("daynight", m).apply();
         if (factoryScrollView != null) factoryScroll = factoryScrollView.getScrollY();
         render();
+    }
+
+    private List<View> presetSwatches(List<ThemeSpec> list) {
+        List<View> sw = new ArrayList<>();
+        for (final ThemeSpec p : list) {
+            boolean sel = p.name.equals(spec.name);
+            sw.add(swatch(p.bg1, p.bg2, sel ? p.accent : ThemeSpec.Colors.withAlpha(p.accent, 0x66),
+                    (sel ? "✓ " : "") + p.name + "\n" + p.layout.ar, () -> {
+                        ThemeSpec n = p.copy();
+                        n.economy = spec.economy;
+                        n.dock = new ArrayList<>(spec.dock);           // the dock is personal: keep it
+                        n.dockHidden = new java.util.LinkedHashSet<>(spec.dockHidden);
+                        applyKeepScroll(n);
+                    }));
+        }
+        return sw;
+    }
+
+    private void moveDock(int idx, int dir) {
+        int to = idx + dir;
+        if (to < 0 || to >= spec.dock.size()) return;
+        ThemeSpec n = spec.copy();
+        Collections.swap(n.dock, idx, to);
+        applyKeepScroll(n);
     }
 
     private void moveCard(int idx, int dir) {

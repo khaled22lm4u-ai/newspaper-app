@@ -83,4 +83,24 @@ public class SmartNavTest {
         assertEquals("google.navigation:q=24.700000,46.600000&mode=d&avoid=th", NavQuery.navigationUri("24.7,46.6", "ht"));
         assertEquals("google.navigation:q=24.700000,46.600000&mode=d", NavQuery.navigationUri("24.7,46.6", "xyz"));
     }
+
+    @Test public void launcherCommandsInGulfArabic() {
+        assertEquals(SmartNav.Kind.VOLUME_UP, SmartNav.parseVoice("ارفع الصوت", null).kind);
+        assertEquals(SmartNav.Kind.VOLUME_DOWN, SmartNav.parseVoice("نزّل الصوت شوي", null).kind);
+        assertEquals(SmartNav.Kind.PAUSE, SmartNav.parseVoice("وقف الصوت", null).kind);
+        assertEquals(SmartNav.Kind.PLAY, SmartNav.parseVoice("شغّل الصوت", null).kind);
+        assertEquals(SmartNav.Kind.NEXT, SmartNav.parseVoice("الأغنية اللي بعدها", null).kind);
+        assertEquals(SmartNav.Kind.PREVIOUS, SmartNav.parseVoice("اللي قبلها", null).kind);
+        assertEquals(SmartNav.Kind.OPEN_MAPS, SmartNav.parseVoice("افتح الخرائط", null).kind);
+        assertEquals(SmartNav.Kind.OPEN_APPS, SmartNav.parseVoice("افتح التطبيقات", null).kind);
+        assertEquals(SmartNav.Kind.NIGHT_MODE, SmartNav.parseVoice("فعّل الوضع الليلي", null).kind);
+        assertEquals(SmartNav.Kind.DAY_MODE, SmartNav.parseVoice("الوضع النهاري", null).kind);
+        // Navigation phrases still win where they should
+        assertEquals(SmartNav.Kind.PARKING, SmartNav.parseVoice("وين وقفت السيارة", null).kind);
+        assertEquals(SmartNav.Kind.HOME, SmartNav.parseVoice("ودني البيت", null).kind);
+        // A place whose name merely contains "الصوت" is still a destination
+        SmartNav.Command c = SmartNav.parseVoice("خذني مطعم الصوت الذهبي", null);
+        assertEquals(SmartNav.Kind.PLACE, c.kind);
+        assertEquals("مطعم الصوت الذهبي", c.text);
+    }
 }

@@ -105,6 +105,8 @@ public final class SmartNav {
      * Most likely destination right now, or null. Needs at least two trips in the
      * same time slot so a single random trip is never pushed as a suggestion.
      */
+    public static final String REASON_LEARNED = "وجهة تزورها عادةً في هذا الوقت";
+
     public static Entry suggest(List<Entry> list, long now, int hour, int dow) {
         int b = bucket(hour, dow);
         Entry best = null;
@@ -119,7 +121,24 @@ public final class SmartNav {
     }
 
     // ------------------------------------------------------------------ voice
-    public enum Kind { HOME, WORK, PARKING, FUEL, PLACE, FAVORITE }
+    public enum Kind {
+        HOME, WORK, PARKING, FUEL, PLACE, FAVORITE,
+        OPEN_MAPS, OPEN_APPS, PLAY, PAUSE, NEXT, PREVIOUS, VOLUME_UP, VOLUME_DOWN, NIGHT_MODE, DAY_MODE
+    }
+
+    /** Saudi / Gulf phrasings for launcher commands (normalised form is matched). Order matters. */
+    private static final Object[][] COMMANDS = {
+            {Kind.VOLUME_UP, new String[]{"ارفع الصوت", "علي الصوت", "زيد الصوت", "ارفع صوت"}},
+            {Kind.VOLUME_DOWN, new String[]{"نزل الصوت", "وطي الصوت", "خفض الصوت", "قلل الصوت", "نزل صوت"}},
+            {Kind.PAUSE, new String[]{"وقف الصوت", "وقف الاغنيه", "وقف الموسيقي", "وقف التشغيل", "طفي الصوت", "اسكت", "ايقاف مؤقت"}},
+            {Kind.NEXT, new String[]{"اللي بعدها", "الي بعدها", "الاغنيه التاليه", "التاليه", "التالي", "بعدها"}},
+            {Kind.PREVIOUS, new String[]{"اللي قبلها", "الي قبلها", "الاغنيه السابقه", "السابقه", "السابق", "قبلها"}},
+            {Kind.PLAY, new String[]{"شغل الصوت", "شغل الاغنيه", "شغل الموسيقي", "شغل الاغاني", "كمل الاغنيه", "تشغيل"}},
+            {Kind.OPEN_MAPS, new String[]{"افتح الخرائط", "افتح الخريطه", "افتح الملاحه", "افتح قوقل ماب", "افتح جوجل ماب"}},
+            {Kind.OPEN_APPS, new String[]{"افتح التطبيقات", "التطبيقات"}},
+            {Kind.NIGHT_MODE, new String[]{"الوضع الليلي", "فعل الليلي", "الليلي"}},
+            {Kind.DAY_MODE, new String[]{"الوضع النهاري", "فعل النهاري", "النهاري"}},
+    };
 
     public static final class Command {
         public final Kind kind;
@@ -162,6 +181,9 @@ public final class SmartNav {
         if (has(n, "البيت", "بيتي", "المنزل", "منزلي")) return new Command(Kind.HOME, "");
         if (has(n, "الدوام", "دوامي", "العمل", "عملي", "الشغل", "شغلي", "المكتب", "مكتبي")) return new Command(Kind.WORK, "");
         if (has(n, "سيارتي", "موقفي", "الموقف") || n.contains("وين وقفت")) return new Command(Kind.PARKING, "");
+        for (Object[] c : COMMANDS)
+            for (String phrase : (String[]) c[1])
+                if ((" " + n + " ").contains(" " + normalize(phrase) + " ")) return new Command((Kind) c[0], "");
         if (has(n, "بنزين", "وقود", "البنزين", "الوقود")) return new Command(Kind.FUEL, "");
         if (favNames != null) {
             for (String f : favNames) {
