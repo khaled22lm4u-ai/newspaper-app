@@ -2,6 +2,8 @@ package sa.phantom.drive;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.ActivityManager;
+import android.app.ActivityOptions;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
@@ -116,7 +118,7 @@ public class MainActivity extends Activity implements LocationListener {
     protected boolean isSplitHost() { return false; }
 
     private boolean splitEnabled() {
-        return Build.VERSION.SDK_INT >= 24 && prefs.getBoolean("split", Build.VERSION.SDK_INT >= 32);
+        return Build.VERSION.SDK_INT >= 24 && prefs.getBoolean("split", Build.VERSION.SDK_INT >= 32 && !weakDevice());
     }
 
     /** From the HOME screen: open the dashboard window, which then puts Google Maps beside itself. */
@@ -155,6 +157,26 @@ public class MainActivity extends Activity implements LocationListener {
         updateClock();
         scheduleMinute();
         startGps();
+    }
+
+    private boolean released;
+
+    /** While Maps (or any app) covers PHANTOM, drop our view tree so Maps gets the memory. */
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (!isChangingConfigurations()) {
+            released = true;
+            timeViews.clear(); dateViews.clear();
+            speedView = null; gpsView = null; factoryScrollView = null;
+            setContentView(new View(this));
+        }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (released) { released = false; render(); }
     }
 
     @Override
@@ -592,14 +614,20 @@ public class MainActivity extends Activity implements LocationListener {
 
     private void navCard(LinearLayout c, boolean big, boolean compact) {
         add(c, title("الملاحة • Google Maps"));
-        TextView open = button(big ? "فتح Google Maps ↗" : "Google Maps ↗", true, () -> openMaps("", false));
-        if (big) open.setMinHeight(dp(64));
+        final String[] sug = suggestion();
+        if (sug != null) {
+            TextView sb = button("★ " + sug[0] + " — انطلق", true, () -> navigateTo(sug[0], sug[1]));
+            if (big) sb.setMinHeight(dp(64));
+            add(c, sb);
+        }
+        TextView open = button(big ? "فتح Google Maps ↗" : "Google Maps ↗", sug == null, () -> openMaps("", false));
+        if (big && sug == null) open.setMinHeight(dp(64));
         add(c, open);
         add(c, buttonRow(
                 button("المنزل", false, () -> savedPlace("home", "المنزل")),
                 button("العمل", false, () -> savedPlace("work", "العمل"))));
         add(c, buttonRow(
-                button("بحث عن وجهة", false, () -> ask("الوجهة (عنوان أو إحداثيات)", "", s -> openMaps(s, true))),
+                button("بحث عن وجهة", false, () -> ask("الوجهة (عنوان أو إحداثيات)", "", s -> navigateTo(null, s))),
                 button("بحث صوتي 🎤", false, this::voice)));
         if (!compact) add(c, buttonRow(
                 button("محطات الوقود", false, () -> openMaps("محطات وقود", false)),
@@ -637,10 +665,10 @@ public class MainActivity extends Activity implements LocationListener {
         int max = compact ? 2 : 4;
         for (int k = 0; k < favs.size() && k < max; k += 2) {
             final Favorites.Item a = favs.get(k);
-            TextView ba = button(a.name, false, () -> openMaps(a.query, true));
+            TextView ba = button(a.name, false, () -> navigateTo(a.name, a.query));
             if (k + 1 < favs.size() && k + 1 < max) {
                 final Favorites.Item b = favs.get(k + 1);
-                add(c, buttonRow(ba, button(b.name, false, () -> openMaps(b.query, true))));
+                add(c, buttonRow(ba, button(b.name, false, () -> navigateTo(b.name, b.query))));
             } else add(c, buttonRow(ba));
         }
         add(c, button(favs.size() > max ? "كل المفضلة (" + favs.size() + ")" : "إدارة المفضلة", false, this::favoritesMenu));
@@ -672,6 +700,67 @@ public class MainActivity extends Activity implements LocationListener {
         catch (ActivityNotFoundException | SecurityException e) { return false; }
     }
 
+    /** Maps accelerator: no window transition animation, so Maps appears instantly. */
+    private boolean tryStartFast(Intent i) {
+        try { startActivity(i, ActivityOptions.makeCustomAnimation(this, 0, 0).toBundle()); return true; }
+        catch (ActivityNotFoundException | SecurityException e) { return false; }
+    }
+
+    /** Weak head unit (≤3GB RAM or low-RAM flag): split-screen off by default, Maps gets the whole GPU. */
+    private boolean weakDevice() {
+        ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        if (am == null) return false;
+        ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+        am.getMemoryInfo(mi);
+        return am.isLowRamDevice() || mi.totalMem < 3_200_000_000L;
+    }
+
+    // ------------------------------------------------------------------ smart navigation
+    /** Navigate and remember the trip (locally) so PHANTOM can suggest it next time. */
+    private void navigateTo(String name, String q) {
+        if (q == null || q.trim().isEmpty()) return;
+        List<SmartNav.Entry> hist = SmartNav.parse(prefs.getString("history", ""));
+        Calendar c = Calendar.getInstance();
+        SmartNav.record(hist, name, q, System.currentTimeMillis(), c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.DAY_OF_WEEK));
+        prefs.edit().putString("history", SmartNav.write(hist)).apply();
+        openMaps(q, true);
+    }
+
+    /** {name, query} of the most likely destination now, or null. Learned first, then simple rules. */
+    private String[] suggestion() {
+        Calendar c = Calendar.getInstance();
+        int hour = c.get(Calendar.HOUR_OF_DAY), dow = c.get(Calendar.DAY_OF_WEEK);
+        SmartNav.Entry e = SmartNav.suggest(SmartNav.parse(prefs.getString("history", "")), System.currentTimeMillis(), hour, dow);
+        if (e != null) return new String[]{e.name, e.query};
+        boolean weekend = SmartNav.weekend(dow);
+        String work = prefs.getString("work", ""), home = prefs.getString("home", "");
+        if (!weekend && hour >= 6 && hour < 10 && !work.isEmpty()) return new String[]{"العمل", work};
+        if (hour >= 15 && hour < 23 && !home.isEmpty()) return new String[]{"المنزل", home};
+        return null;
+    }
+
+    private void handleVoice(String said) {
+        List<Favorites.Item> favs = Favorites.parse(prefs.getString("favs", ""));
+        List<String> names = new ArrayList<>();
+        for (Favorites.Item f : favs) names.add(f.name);
+        SmartNav.Command cmd = SmartNav.parseVoice(said, names);
+        switch (cmd.kind) {
+            case HOME: savedPlace("home", "المنزل"); break;
+            case WORK: savedPlace("work", "العمل"); break;
+            case PARKING: {
+                String p = prefs.getString("parking", "");
+                if (p.isEmpty()) toast("لا يوجد موقع وقوف محفوظ"); else openMaps(p, true);
+                break;
+            }
+            case FUEL: openMaps("محطات وقود", false); break;
+            case FAVORITE:
+                for (Favorites.Item f : favs) if (f.name.equals(cmd.text)) { navigateTo(f.name, f.query); return; }
+                break;
+            default:
+                if (cmd.text.isEmpty()) toast("لم أفهم الوجهة، حاول مرة أخرى"); else navigateTo(null, cmd.text);
+        }
+    }
+
     private void adjacentIfSplit(Intent i) {
         // Official multi-window API (FLAG_ACTIVITY_LAUNCH_ADJACENT). Android 12L+ can enter
         // split-screen from full screen; older versions only when already split.
@@ -689,12 +778,12 @@ public class MainActivity extends Activity implements LocationListener {
         Intent i;
         if (empty) i = getPackageManager().getLaunchIntentForPackage(NavQuery.MAPS_PACKAGE);
         else {
-            i = new Intent(Intent.ACTION_VIEW, Uri.parse(navigate ? NavQuery.navigationUri(q) : NavQuery.searchUri(q)));
+            i = new Intent(Intent.ACTION_VIEW, Uri.parse(navigate ? NavQuery.navigationUri(q, prefs.getString("avoid", "")) : NavQuery.searchUri(q)));
             i.setPackage(NavQuery.MAPS_PACKAGE);
         }
         if (i != null) {
             adjacentIfSplit(i);
-            if (tryStart(i)) return;
+            if (tryStartFast(i)) return;
         }
         // Google Maps missing or disabled: official Maps URL in any browser.
         Intent web = new Intent(Intent.ACTION_VIEW, Uri.parse(NavQuery.webUrl(empty ? "" : q, navigate)));
@@ -705,15 +794,15 @@ public class MainActivity extends Activity implements LocationListener {
 
     private void savedPlace(final String key, String label) {
         String v = prefs.getString(key, "");
-        if (v.isEmpty()) ask("اضبط عنوان " + label, "", s -> { prefs.edit().putString(key, s).apply(); openMaps(s, true); });
-        else openMaps(v, true);
+        if (v.isEmpty()) ask("اضبط عنوان " + label, "", s -> { prefs.edit().putString(key, s).apply(); navigateTo(label, s); });
+        else navigateTo(label, v);
     }
 
     private void voice() {
         Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-SA");
-        i.putExtra(RecognizerIntent.EXTRA_PROMPT, "إلى أين تريد الذهاب؟");
+        i.putExtra(RecognizerIntent.EXTRA_PROMPT, "مثال: خذني البيت • ودني الدوام • أقرب بنزين • وين سيارتي");
         try { startActivityForResult(i, REQ_VOICE); }
         catch (ActivityNotFoundException e) {
             // Fall back to Google Maps' own voice search if the system recogniser is missing.
@@ -750,12 +839,22 @@ public class MainActivity extends Activity implements LocationListener {
         for (Favorites.Item f : favs) items.add("◉ " + f.name);
         items.add("+ إضافة وجهة بعنوان أو إحداثيات");
         items.add("+ إضافة موقعي الحالي");
-        showRtl(dialog().setTitle("المفضلة (" + favs.size() + "/" + Favorites.MAX + ")")
+        final List<SmartNav.Entry> hist = SmartNav.parse(prefs.getString("history", ""));
+        final int recentStart = items.size();
+        for (int k = 0; k < hist.size() && k < 6; k++) items.add("🕘 " + hist.get(k).name);
+        if (!hist.isEmpty()) items.add("✕ مسح سجل الوجهات");
+        showRtl(dialog().setTitle("المفضلة (" + favs.size() + "/" + Favorites.MAX + ") والوجهات الأخيرة")
                 .setItems(items.toArray(new String[0]), (d, j) -> {
+                    if (j >= recentStart) {
+                        int r = j - recentStart;
+                        if (r < Math.min(6, hist.size())) navigateTo(hist.get(r).name, hist.get(r).query);
+                        else { prefs.edit().remove("history").apply(); toast("مُسح سجل الوجهات"); render(); }
+                        return;
+                    }
                     if (j < favs.size()) {
                         final Favorites.Item f = favs.get(j);
                         showRtl(dialog().setTitle(f.name).setMessage(f.query)
-                                .setPositiveButton("انطلق", (a, b) -> openMaps(f.query, true))
+                                .setPositiveButton("انطلق", (a, b) -> navigateTo(f.name, f.query))
                                 .setNeutralButton("حذف", (a, b) -> {
                                     favs.remove(f);
                                     prefs.edit().putString("favs", Favorites.write(favs)).apply();
@@ -863,6 +962,8 @@ public class MainActivity extends Activity implements LocationListener {
                 "إعادة اختيار مشغل الموسيقى", "إعادة اختيار تطبيق الهاتف",
                 "الخرائط بتقسيم الشاشة: " + (splitEnabled() ? "مفعّل" : "متوقف"),
                 "فتح الخريطة المقسومة تلقائياً عند التشغيل: " + (prefs.getBoolean("autoSplit", false) ? "مفعّل" : "متوقف"),
+                "مسرّع الخرائط (فحص السرعة وإصلاحها)",
+                "تفضيلات المسار (تجنب الرسوم / الطرق السريعة)",
                 "حول PHANTOM DRIVE"};
         showRtl(dialog().setTitle("الإعدادات • PHANTOM").setItems(items, (d, j) -> {
             switch (j) {
@@ -891,6 +992,8 @@ public class MainActivity extends Activity implements LocationListener {
                     if (prefs.getBoolean("autoSplit", false) && !splitEnabled()) prefs.edit().putBoolean("split", true).apply();
                     toast(prefs.getBoolean("autoSplit", false) ? "عند تشغيل الشاشة: لوحة PHANTOM + Google Maps معاً" : "أُلغي الفتح التلقائي");
                     break;
+                case 14: mapsAccelerator(); break;
+                case 15: routeOptions(); break;
                 default: about();
             }
         }));
@@ -903,6 +1006,60 @@ public class MainActivity extends Activity implements LocationListener {
                     prefs.edit().putInt("daynight", j).apply();
                     d.dismiss();
                     render();
+                }));
+    }
+
+    private void routeOptions() {
+        final String[] labels = {"تجنب الطرق ذات الرسوم", "تجنب الطرق السريعة", "تجنب العبّارات"};
+        final char[] codes = {'t', 'h', 'f'};
+        String cur = prefs.getString("avoid", "");
+        final boolean[] on = new boolean[3];
+        for (int k = 0; k < 3; k++) on[k] = cur.indexOf(codes[k]) >= 0;
+        showRtl(dialog().setTitle("تفضيلات المسار (تُرسل إلى Google Maps)")
+                .setMultiChoiceItems(labels, on, (d, k, v) -> on[k] = v)
+                .setPositiveButton("حفظ", (d, w) -> {
+                    StringBuilder b = new StringBuilder();
+                    for (int k = 0; k < 3; k++) if (on[k]) b.append(codes[k]);
+                    prefs.edit().putString("avoid", b.toString()).apply();
+                })
+                .setNegativeButton("إلغاء", null));
+    }
+
+    /** Diagnoses why Maps feels slow on this unit and links straight to the official fixes. */
+    private void mapsAccelerator() {
+        ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+        if (am != null) am.getMemoryInfo(mi);
+        double total = mi.totalMem / 1e9, avail = mi.availMem / 1e9;
+        String mapsVer;
+        try { mapsVer = getPackageManager().getPackageInfo(NavQuery.MAPS_PACKAGE, 0).versionName; }
+        catch (Exception e) { mapsVer = null; }
+        float anim = 1f;
+        try { anim = Settings.Global.getFloat(getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f); } catch (Exception ignored) { }
+        StringBuilder m = new StringBuilder();
+        m.append(String.format(Locale.ROOT, "الذاكرة: %.1f GB، المتاح الآن %.1f GB", total, avail));
+        if (weakDevice()) m.append(" — شاشة محدودة الذاكرة");
+        m.append("\nGoogle Maps: ").append(mapsVer == null ? "غير مثبت ✕" : "الإصدار " + mapsVer);
+        m.append("\nتقسيم الشاشة: ").append(splitEnabled() ? "مفعّل" : "متوقف");
+        m.append("\nسرعة الحركات في النظام: ").append(anim == 0 ? "إيقاف ✓" : anim <= 0.5f ? anim + "x ✓" : anim + "x (بطيئة)");
+        if (last != null) m.append("\nدقة GPS: ").append(Math.round(last.getAccuracy())).append(" م").append(last.getAccuracy() > 25 ? " (ضعيفة — افحص الهوائي)" : " ✓");
+        m.append("\n\nنصائح:");
+        if (weakDevice() && splitEnabled()) m.append("\n• أوقف تقسيم الشاشة: الذاكرة لا تكفي لتطبيقين معاً.");
+        if (anim > 0.5f) m.append("\n• اجعل «مقياس مدة الرسوم المتحركة» 0.5x أو إيقاف من خيارات المطوّرين.");
+        if (avail < 0.6) m.append("\n• الذاكرة المتاحة قليلة: أغلق التطبيقات المفتوحة في الخلفية.");
+        m.append("\n• داخل Maps: الطبقات ← «افتراضي»، وأطفئ «الزحمة» و«ثلاثي الأبعاد» إن لم تحتجها.");
+        m.append("\n• نزّل خريطة مدينتك دون اتصال لتحميل فوري حتى مع إنترنت ضعيف.");
+        m.append("\n• امسح «ذاكرة التخزين المؤقت» لـ Maps (وليس البيانات) إذا ثقل مع الوقت.");
+        showRtl(dialog().setTitle("مسرّع الخرائط").setMessage(m.toString())
+                .setPositiveButton("ذاكرة Maps المؤقتة", (d, w) -> tryStart(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + NavQuery.MAPS_PACKAGE))))
+                .setNeutralButton(splitEnabled() ? "إيقاف التقسيم" : "تفعيل التقسيم", (d, w) -> {
+                    prefs.edit().putBoolean("split", !splitEnabled()).apply();
+                    render();
+                })
+                .setNegativeButton("سرعة الحركات", (d, w) -> {
+                    if (!tryStart(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)))
+                        toast("فعّل خيارات المطوّرين: الإعدادات ← حول الجهاز ← اضغط «رقم الإصدار» 7 مرات");
                 }));
     }
 
@@ -1231,7 +1388,7 @@ public class MainActivity extends Activity implements LocationListener {
         if (result != RESULT_OK || data == null) return;
         if (req == REQ_VOICE) {
             ArrayList<String> a = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
-            if (a != null && !a.isEmpty()) openMaps(a.get(0), true);
+            if (a != null && !a.isEmpty()) handleVoice(a.get(0));
         } else if (req == REQ_LOGO && data.getData() != null) {
             saveLogo(data.getData());
         } else if (req == REQ_EXPORT && data.getData() != null) {

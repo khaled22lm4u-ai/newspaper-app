@@ -8,8 +8,8 @@ android {
         applicationId 'sa.phantom.drive'
         minSdk 23
         targetSdk 34
-        versionCode 3
-        versionName '0.3.0'
+        versionCode 4
+        versionName '0.4.0'
         // Arabic + English only: drops unused framework translations → smaller APK.
         resourceConfigurations += ['ar', 'en']
     }

@@ -56,7 +56,17 @@ public final class NavQuery {
     }
 
     /** Turn-by-turn driving navigation in the Google Maps app. */
-    public static String navigationUri(String q) { return "google.navigation:q=" + target(q) + "&mode=d"; }
+    public static String navigationUri(String q) { return navigationUri(q, ""); }
+
+    /**
+     * @param avoid any of 't' (tolls), 'h' (highways), 'f' (ferries) — official Google Maps
+     *              intent parameter; unknown letters are dropped.
+     */
+    public static String navigationUri(String q, String avoid) {
+        StringBuilder a = new StringBuilder();
+        if (avoid != null) for (char c : new char[]{'t', 'h', 'f'}) if (avoid.indexOf(c) >= 0) a.append(c);
+        return "google.navigation:q=" + target(q) + "&mode=d" + (a.length() > 0 ? "&avoid=" + a : "");
+    }
 
     /** Search / show a place in the Google Maps app. */
     public static String searchUri(String q) {
