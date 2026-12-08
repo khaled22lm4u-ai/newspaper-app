@@ -99,6 +99,9 @@ public class MainActivity extends Activity implements LocationListener {
             ampmViews = new ArrayList<>(), hijriViews = new ArrayList<>(),
             speedViews = new ArrayList<>(), gpsViews = new ArrayList<>(), netViews = new ArrayList<>();
     private LiveMap liveMap;
+    /** Design-system components for the current render (palette, scale, performance profile). */
+    private PhantomUi u;
+    private NavApps nav;
     private MediaHub media;
     private TripComputer trip;
     private long tripSavedAt;
@@ -119,6 +122,7 @@ public class MainActivity extends Activity implements LocationListener {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = getSharedPreferences("drive", MODE_PRIVATE);
+        nav = new NavApps(this, prefs);
         lm = (LocationManager) getSystemService(LOCATION_SERVICE);
         spec = loadSpec();
         loadLogo();
@@ -135,7 +139,7 @@ public class MainActivity extends Activity implements LocationListener {
             @Override public void onMapLoadFailed() {
                 if (mapFailToastShown) return;
                 mapFailToastShown = true;
-                toast("تعذر تحميل الخريطة (غالباً لا يوجد إنترنت). الملاحة تعمل عبر " + navAppShortName());
+                toast("تعذر تحميل الخريطة (غالباً لا يوجد إنترنت). الملاحة تعمل عبر " + nav.shortName());
             }
         });
         try { liveMap.setViewMode(LiveMap.ViewMode.valueOf(prefs.getString("mapView", "HEADING"))); }
@@ -145,6 +149,7 @@ public class MainActivity extends Activity implements LocationListener {
                     Double.parseDouble(prefs.getString("lng", "46.6753")), prefs.contains("lat"));
         } catch (NumberFormatException ignored) { }
         render();
+        if (b == null && !isSplitHost() && perf().motion && !prefs.getBoolean("noSplash", false)) showSplash();
         if (isSplitHost()) handleSplitIntent(getIntent());
         else if (b == null && !autoSplitDone && splitEnabled() && prefs.getBoolean("autoSplit", false)) {
             // "System-like" boot: open dashboard + Google Maps side by side once per start.
@@ -393,148 +398,11 @@ public class MainActivity extends Activity implements LocationListener {
         ui = Math.max(0.78f, Math.min(1.6f, base)) * spec.sizeScale();
     }
 
-    private int dp(float n) { return Math.round(n * ui * getResources().getDisplayMetrics().density); }
-
-    private int rawDp(float n) { return Math.round(n * getResources().getDisplayMetrics().density); }
-
     private boolean landscape() {
         Configuration c = getResources().getConfiguration();
         return c.screenWidthDp >= c.screenHeightDp;
     }
 
-    private static final Typeface LIGHT = Typeface.create("sans-serif-light", Typeface.NORMAL);
-    private static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
-
-    private TextView text(String s, float sp, int color) {
-        TextView v = new TextView(this);
-        v.setText(s);
-        v.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp * ui);
-        v.setTextColor(color);
-        v.setGravity(Gravity.CENTER);
-        v.setIncludeFontPadding(false);
-        v.setPadding(dp(6), dp(4), dp(6), dp(4));
-        return v;
-    }
-
-    private GradientDrawable shape(int fill, int stroke, float radiusDp) {
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(fill);
-        g.setCornerRadius(rawDp(radiusDp));
-        if (stroke != 0 && !eco()) g.setStroke(rawDp(1), stroke);
-        return g;
-    }
-
-    private GradientDrawable.Orientation orientation(int angle) {
-        switch (((angle % 360) + 360) % 360) {
-            case 0: return GradientDrawable.Orientation.LEFT_RIGHT;
-            case 45: return GradientDrawable.Orientation.BL_TR;
-            case 90: return GradientDrawable.Orientation.BOTTOM_TOP;
-            case 180: return GradientDrawable.Orientation.RIGHT_LEFT;
-            case 225: return GradientDrawable.Orientation.TR_BL;
-            case 270: return GradientDrawable.Orientation.TOP_BOTTOM;
-            case 315: return GradientDrawable.Orientation.TL_BR;
-            default: return GradientDrawable.Orientation.BR_TL;
-        }
-    }
-
-    private Drawable icon(int res, int color, float sizeDp) {
-        try {
-            Drawable d = getDrawable(res);
-            if (d == null) return null;
-            d = d.mutate();
-            d.setTint(color);
-            int sz = dp(sizeDp);
-            d.setBounds(0, 0, sz, sz);
-            return d;
-        } catch (Exception e) { return null; }
-    }
-
-    /** Large touch target (≥52dp). primary=true fills with the accent colour. */
-    private TextView button(String label, boolean primary, final Runnable click) {
-        TextView v = text(label, 16, primary ? pal.onAccent : pal.fg);
-        v.setMinHeight(Math.max(rawDp(48), dp(52)));
-        v.setTypeface(MEDIUM);
-        int fill = primary ? pal.accent : ThemeSpec.Colors.withAlpha(pal.fg, 0x12);
-        v.setBackground(shape(fill, 0, Math.min(spec.radius, 14)));
-        v.setFocusable(true);
-        v.setClickable(true);
-        v.setOnClickListener(w -> click.run());
-        pressFeedback(v);
-        return v;
-    }
-
-    /** Icon above a short label — the car-launcher tile style. Empty label = icon only. */
-    private TextView tile(int res, String label, boolean primary, Runnable click) {
-        TextView b = button(label, primary, click);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13 * ui);
-        Drawable d = icon(res, primary ? pal.onAccent : pal.fg, label.isEmpty() ? 28 : 24);
-        if (d != null) {
-            b.setCompoundDrawables(null, d, null, null);
-            b.setCompoundDrawablePadding(dp(3));
-        }
-        b.setPadding(dp(4), dp(8), dp(4), dp(7));
-        if (!label.isEmpty()) b.setContentDescription(label);
-        return b;
-    }
-
-    /** Translucent rounded pill used on top of the live map. */
-    private TextView pill(int res, String label, boolean primary, Runnable click) {
-        TextView b = text(label, 14, primary ? pal.onAccent : 0xFFFFFFFF);
-        b.setTypeface(MEDIUM);
-        b.setSingleLine(true);
-        b.setBackground(shape(primary ? pal.accent : 0xCC0B1220, 0, 22));
-        b.setMinHeight(Math.max(rawDp(48), dp(48)));
-        b.setPadding(dp(14), dp(6), dp(14), dp(6));
-        Drawable d = icon(res, primary ? pal.onAccent : 0xFFFFFFFF, 20);
-        if (d != null) {
-            b.setCompoundDrawablesRelative(d, null, null, null);
-            b.setCompoundDrawablePadding(dp(6));
-        }
-        b.setFocusable(true);
-        b.setClickable(true);
-        b.setOnClickListener(w -> click.run());
-        pressFeedback(b);
-        if (label.isEmpty()) { b.setPadding(dp(12), dp(6), dp(12), dp(6)); }
-        return b;
-    }
-
-    private LinearLayout row() {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.HORIZONTAL);
-        l.setGravity(Gravity.CENTER_VERTICAL);
-        return l;
-    }
-
-    private LinearLayout column() {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.VERTICAL);
-        return l;
-    }
-
-    private void add(LinearLayout parent, View v) {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        p.setMargins(dp(4), dp(4), dp(4), dp(4));
-        parent.addView(v, p);
-    }
-
-    private void weighted(LinearLayout parent, View v, float w) {
-        boolean horizontal = parent.getOrientation() == LinearLayout.HORIZONTAL;
-        LinearLayout.LayoutParams p = horizontal
-                ? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, w)
-                : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, w);
-        p.setMargins(dp(5), dp(5), dp(5), dp(5));
-        parent.addView(v, p);
-    }
-
-    private LinearLayout buttonRow(TextView... buttons) {
-        LinearLayout r = row();
-        for (TextView b : buttons) {
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-            p.setMargins(dp(4), dp(4), dp(4), dp(4));
-            r.addView(b, p);
-        }
-        return r;
-    }
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
 
@@ -588,19 +456,6 @@ public class MainActivity extends Activity implements LocationListener {
         return prefs.getBoolean("driveMode", false) || prefs.getBoolean("driveModeAuto", false) && locked();
     }
 
-    /** Short press feedback (scale) for touch targets; disabled in ECO. */
-    private void pressFeedback(View v) {
-        if (!perf().motion) return;
-        v.setOnTouchListener((w, e) -> {
-            int a = e.getActionMasked();
-            if (a == android.view.MotionEvent.ACTION_DOWN)
-                w.animate().scaleX(0.96f).scaleY(0.96f).setDuration(70).start();
-            else if (a == android.view.MotionEvent.ACTION_UP || a == android.view.MotionEvent.ACTION_CANCEL)
-                w.animate().scaleX(1f).scaleY(1f).setDuration(110).start();
-            return false; // keep normal click handling
-        });
-    }
-
     private String netState() {
         try {
             android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
@@ -635,7 +490,7 @@ public class MainActivity extends Activity implements LocationListener {
         e.setText(value);
         e.setSelection(e.getText().length());
         e.setTextDirection(View.TEXT_DIRECTION_ANY_RTL);
-        e.setPadding(rawDp(20), rawDp(14), rawDp(20), rawDp(14));
+        e.setPadding(u.rawDp(20), u.rawDp(14), u.rawDp(20), u.rawDp(14));
         showRtl(dialog().setTitle(title).setView(e)
                 .setNegativeButton("إلغاء", null)
                 .setPositiveButton("حفظ / متابعة", (d, w) -> {
@@ -657,6 +512,7 @@ public class MainActivity extends Activity implements LocationListener {
         pal = spec.palette(day);
         if (eco()) pal.bg2 = pal.bg1; // ECO: flat background, no gradient work
         computeScale();
+        u = new PhantomUi(this, ui, pal, spec.radius, eco(), perf().motion, perf().ambient, day);
         clearViewRefs();
         lockedShown = locked();
         if (liveMap != null) liveMap.setPitch(mapPitch());
@@ -672,7 +528,7 @@ public class MainActivity extends Activity implements LocationListener {
 
         FrameLayout outer = new FrameLayout(this);
         outer.setFitsSystemWindows(true);
-        GradientDrawable bg = new GradientDrawable(orientation(spec.angle), new int[]{pal.bg1, pal.bg2});
+        GradientDrawable bg = new GradientDrawable(u.orientation(spec.angle), new int[]{pal.bg1, pal.bg2});
         outer.setBackground(bg);
         outer.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
 
@@ -692,48 +548,48 @@ public class MainActivity extends Activity implements LocationListener {
 
     // ------------------------------------------------------------------ home
     private View buildHome() {
-        LinearLayout root = column();
-        root.setPadding(dp(10), dp(2), dp(10), dp(6));
+        LinearLayout root = u.column();
+        root.setPadding(u.dp(10), u.dp(2), u.dp(10), u.dp(6));
         List<String> cards = new ArrayList<>(spec.visibleCards());
         if (!perf().liveMap) cards.remove(ThemeSpec.MAP); // ECO: no live map, saves GPU and data
         if (cards.isEmpty()) cards = new ArrayList<>(Collections.singletonList(ThemeSpec.NAV));
         boolean land = landscape();
 
         // Header: logo · car name · GPS state · (time when no clock card)
-        LinearLayout bar = row();
+        LinearLayout bar = u.row();
         if (logo != null) {
             ImageView iv = new ImageView(this);
             iv.setImageBitmap(logo);
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
             iv.setContentDescription("شعار السيارة");
-            bar.addView(iv, new LinearLayout.LayoutParams(dp(40), dp(40)));
+            bar.addView(iv, new LinearLayout.LayoutParams(u.dp(40), u.dp(40)));
         }
-        TextView brand = text(prefs.getString("car", "PHANTOM DRIVE"), 18, pal.fg);
-        brand.setTypeface(MEDIUM);
+        TextView brand = u.text(prefs.getString("car", "PHANTOM DRIVE"), 18, pal.fg);
+        brand.setTypeface(PhantomUi.MEDIUM);
         brand.setLetterSpacing(0.04f);
         brand.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         bar.addView(brand, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        TextView net = text(netState(), 12, pal.muted);
+        TextView net = u.text(netState(), 12, pal.muted);
         netViews.add(net);
         bar.addView(net);
-        TextView gpsChip = text(gpsStateText(), 12, pal.muted);
+        TextView gpsChip = u.text(gpsStateText(), 12, pal.muted);
         gpsViews.add(gpsChip);
         bar.addView(gpsChip);
         if (locked()) {
-            TextView lk = text("وضع القيادة", 12, pal.onAccent);
-            lk.setBackground(shape(pal.accent, 0, 10));
+            TextView lk = u.text("وضع القيادة", 12, pal.onAccent);
+            lk.setBackground(u.shape(pal.accent, 0, 10));
             bar.addView(lk);
         }
         if (!cards.contains(ThemeSpec.CLOCK)) {
-            TextView clock = text("—", 20, pal.fg);
-            clock.setTypeface(MEDIUM);
+            TextView clock = u.text("—", 20, pal.fg);
+            clock.setTypeface(PhantomUi.MEDIUM);
             timeViews.add(clock);
             bar.addView(clock);
-            TextView ap = text("", 13, pal.muted);
+            TextView ap = u.text("", 13, pal.muted);
             ampmViews.add(ap);
             bar.addView(ap);
         }
-        add(root, bar);
+        u.add(root, bar);
 
         View area = driveMode() ? driveArea(land) : arrange(cards, land);
         root.addView(area, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
@@ -742,7 +598,7 @@ public class MainActivity extends Activity implements LocationListener {
         List<String> dockIds = spec.visibleDock();
         TextView[] dockTiles = new TextView[dockIds.size()];
         for (int k = 0; k < dockTiles.length; k++) dockTiles[k] = dockTile(dockIds.get(k));
-        add(root, buttonRow(dockTiles));
+        u.add(root, u.buttonRow(dockTiles));
         return root;
     }
 
@@ -771,28 +627,28 @@ public class MainActivity extends Activity implements LocationListener {
             case ThemeSpec.D_VOICE: r = this::voice; break;
             default: r = this::settings;
         }
-        return tile(dockIcon(id), ThemeSpec.dockName(id), ThemeSpec.D_NAV.equals(id), r);
+        return u.tile(dockIcon(id), ThemeSpec.dockName(id), ThemeSpec.D_NAV.equals(id), r);
     }
 
     private View arrange(List<String> ids, boolean land) {
         ThemeSpec.Layout L = spec.layout;
         if (!land) {
             // Portrait: stacked cards (GRID uses two columns), scrollable.
-            LinearLayout col = column();
+            LinearLayout col = u.column();
             if (L == ThemeSpec.Layout.GRID) {
                 for (int k = 0; k < ids.size(); k += 2) {
-                    LinearLayout r = row();
+                    LinearLayout r = u.row();
                     r.setGravity(Gravity.TOP);
                     for (int j = k; j < Math.min(k + 2, ids.size()); j++) {
                         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-                        p.setMargins(dp(5), dp(5), dp(5), dp(5));
+                        p.setMargins(u.dp(5), u.dp(5), u.dp(5), u.dp(5));
                         r.addView(card(ids.get(j), false, true, false), p);
                     }
-                    add(col, r);
+                    u.add(col, r);
                 }
             } else {
                 for (int k = 0; k < ids.size(); k++)
-                    add(col, card(ids.get(k), k == 0 && (L == ThemeSpec.Layout.MAP_FIRST || L == ThemeSpec.Layout.PRO), false, false));
+                    u.add(col, card(ids.get(k), k == 0 && (L == ThemeSpec.Layout.MAP_FIRST || L == ThemeSpec.Layout.PRO), false, false));
             }
             ScrollView sc = new ScrollView(this);
             sc.addView(col);
@@ -802,69 +658,69 @@ public class MainActivity extends Activity implements LocationListener {
         switch (L) {
             case PRO: {
                 // Hero map (or first card) + a slim information column.
-                area = row();
+                area = u.row();
                 String hero = ids.contains(ThemeSpec.MAP) ? ThemeSpec.MAP : ids.get(0);
-                weighted(area, card(hero, true, false, true), spec.mapWeight());
+                u.weighted(area, card(hero, true, false, true), spec.mapWeight());
                 List<String> rest = new ArrayList<>(ids);
                 rest.remove(hero);
                 if (!rest.isEmpty()) {
-                    LinearLayout side = column();
+                    LinearLayout side = u.column();
                     for (int k = 0; k < rest.size() && k < 3; k++) {
                         String id = rest.get(k);
-                        weighted(side, card(id, false, true, true), ThemeSpec.CLOCK.equals(id) ? 1.15f : 1f);
+                        u.weighted(side, card(id, false, true, true), ThemeSpec.CLOCK.equals(id) ? 1.15f : 1f);
                     }
-                    weighted(area, side, 1);
+                    u.weighted(area, side, 1);
                 }
                 return area;
             }
             case MAP_FIRST: {
-                area = column();
-                weighted(area, card(ids.get(0), true, false, true), 1.7f);
+                area = u.column();
+                u.weighted(area, card(ids.get(0), true, false, true), 1.7f);
                 if (ids.size() > 1) {
-                    LinearLayout bottom = row();
-                    for (int k = 1; k < ids.size() && k < 4; k++) weighted(bottom, card(ids.get(k), false, true, true), 1);
-                    weighted(area, bottom, 1);
+                    LinearLayout bottom = u.row();
+                    for (int k = 1; k < ids.size() && k < 4; k++) u.weighted(bottom, card(ids.get(k), false, true, true), 1);
+                    u.weighted(area, bottom, 1);
                 }
                 return area;
             }
             case DASH: {
-                area = row();
-                LinearLayout left = column(), right = column();
+                area = u.row();
+                LinearLayout left = u.column(), right = u.column();
                 for (int k = 1; k < ids.size(); k++) {
                     LinearLayout target = (k % 2 == 1) ? right : left; // RTL: "right" is visually first
-                    weighted(target, card(ids.get(k), false, true, true), 1);
+                    u.weighted(target, card(ids.get(k), false, true, true), 1);
                 }
-                if (right.getChildCount() > 0) weighted(area, right, 1);
-                weighted(area, card(ids.get(0), true, false, true), 1.35f);
-                if (left.getChildCount() > 0) weighted(area, left, 1);
+                if (right.getChildCount() > 0) u.weighted(area, right, 1);
+                u.weighted(area, card(ids.get(0), true, false, true), 1.35f);
+                if (left.getChildCount() > 0) u.weighted(area, left, 1);
                 return area;
             }
             case GRID: {
-                area = column();
+                area = u.column();
                 int cols = ids.size() <= 4 ? 2 : 3;
                 for (int k = 0; k < ids.size(); k += cols) {
-                    LinearLayout r = row();
+                    LinearLayout r = u.row();
                     for (int j = k; j < k + cols; j++) {
-                        if (j < ids.size()) weighted(r, card(ids.get(j), false, true, true), 1);
-                        else weighted(r, new View(this), 1);
+                        if (j < ids.size()) u.weighted(r, card(ids.get(j), false, true, true), 1);
+                        else u.weighted(r, new View(this), 1);
                     }
-                    weighted(area, r, 1);
+                    u.weighted(area, r, 1);
                 }
                 return area;
             }
             case MINIMAL: {
-                area = row();
-                for (int k = 0; k < ids.size() && k < 3; k++) weighted(area, card(ids.get(k), k == 0, false, true), k == 0 ? 1.3f : 1);
+                area = u.row();
+                for (int k = 0; k < ids.size() && k < 3; k++) u.weighted(area, card(ids.get(k), k == 0, false, true), k == 0 ? 1.3f : 1);
                 return area;
             }
             case SPLIT:
             default: {
-                area = row();
-                weighted(area, card(ids.get(0), true, false, true), 1.45f);
+                area = u.row();
+                u.weighted(area, card(ids.get(0), true, false, true), 1.45f);
                 if (ids.size() > 1) {
-                    LinearLayout side = column();
-                    for (int k = 1; k < ids.size(); k++) weighted(side, card(ids.get(k), false, ids.size() > 3, true), 1);
-                    weighted(area, side, 1);
+                    LinearLayout side = u.column();
+                    for (int k = 1; k < ids.size(); k++) u.weighted(side, card(ids.get(k), false, ids.size() > 3, true), 1);
+                    u.weighted(area, side, 1);
                 }
                 return area;
             }
@@ -878,9 +734,9 @@ public class MainActivity extends Activity implements LocationListener {
             if (m != null) return m;
             id = ThemeSpec.NAV; // map unavailable on this unit: show navigation controls instead
         }
-        LinearLayout c = column();
+        LinearLayout c = u.column();
         c.setGravity(Gravity.CENTER_VERTICAL);
-        c.setPadding(dp(12), dp(8), dp(12), dp(8));
+        c.setPadding(u.dp(12), u.dp(8), u.dp(12), u.dp(8));
         switch (id) {
             case ThemeSpec.NAV: navCard(c, big, compact); break;
             case ThemeSpec.SPEED: speedCard(c, big, compact); break;
@@ -893,78 +749,44 @@ public class MainActivity extends Activity implements LocationListener {
         ScrollView sc = new ScrollView(this);
         sc.setFillViewport(fill);
         sc.setVerticalScrollBarEnabled(false);
-        sc.setBackground(panelBg(fill2, minimal ? 0 : ThemeSpec.Colors.withAlpha(pal.stroke, 0x30)));
+        sc.setBackground(u.panelBg(fill2, minimal ? 0 : ThemeSpec.Colors.withAlpha(pal.stroke, 0x30)));
         sc.addView(c, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return sc;
     }
 
-    /** Card surface: subtle top-lit gradient (ambient light) when the performance mode allows it. */
-    private GradientDrawable panelBg(int fill, int stroke) {
-        if (!perf().ambient) return shape(fill, stroke, spec.radius);
-        int a = fill >>> 24;
-        int top = ThemeSpec.Colors.withAlpha(ThemeSpec.Colors.mix(ThemeSpec.Colors.opaque(fill), 0xFFFFFFFF, day ? 0.5f : 0.06f), a);
-        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{top, fill});
-        g.setCornerRadius(rawDp(spec.radius));
-        if (stroke != 0) g.setStroke(rawDp(1), stroke);
-        return g;
-    }
-
     /** Simplified driving screen: map (if enabled) + six very large commands. */
     private View driveArea(boolean land) {
-        LinearLayout area = land ? row() : column();
+        LinearLayout area = land ? u.row() : u.column();
         View map = perf().liveMap ? mapCard(true) : null;
-        if (map != null) weighted(area, map, land ? 1.5f : 1.2f);
+        if (map != null) u.weighted(area, map, land ? 1.5f : 1.2f);
         else {
-            LinearLayout sc = column();
+            LinearLayout sc = u.column();
             sc.setGravity(Gravity.CENTER);
-            sc.setBackground(panelBg(pal.panel, 0));
-            TextView sv = text("—", 120, pal.fg);
-            sv.setTypeface(LIGHT);
+            sc.setBackground(u.panelBg(pal.panel, 0));
+            TextView sv = u.text("—", 120, pal.fg);
+            sv.setTypeface(PhantomUi.LIGHT);
             speedViews.add(sv);
             sc.addView(sv);
-            sc.addView(text("كم/س", 16, pal.muted));
-            weighted(area, sc, 1.2f);
+            sc.addView(u.text("كم/س", 16, pal.muted));
+            u.weighted(area, sc, 1.2f);
         }
-        LinearLayout grid = column();
+        LinearLayout grid = u.column();
         final String[] sug = suggestion();
         TextView[][] t = {
-                {bigTile(R.drawable.ic_home, "المنزل", () -> savedPlace("home", "المنزل")),
-                 bigTile(R.drawable.ic_work, "العمل", () -> savedPlace("work", "العمل"))},
-                {bigTile(R.drawable.ic_mic, "صوت", this::voice),
-                 sug != null ? bigTile(R.drawable.ic_star, sug[0], () -> navigateTo(sug[0], sug[1]))
-                             : bigTile(R.drawable.ic_fuel, "وقود", () -> openMaps("محطات وقود", false))},
-                {bigTile(R.drawable.ic_play, "تشغيل/إيقاف", this::mediaPlayPause),
-                 bigTile(R.drawable.ic_next, "التالي", this::mediaNext)}};
+                {u.bigTile(R.drawable.ic_home, "المنزل", () -> savedPlace("home", "المنزل")),
+                 u.bigTile(R.drawable.ic_work, "العمل", () -> savedPlace("work", "العمل"))},
+                {u.bigTile(R.drawable.ic_mic, "صوت", this::voice),
+                 sug != null ? u.bigTile(R.drawable.ic_star, sug[0], () -> navigateTo(sug[0], sug[1]))
+                             : u.bigTile(R.drawable.ic_fuel, "وقود", () -> openMaps("محطات وقود", false))},
+                {u.bigTile(R.drawable.ic_play, "تشغيل/إيقاف", this::mediaPlayPause),
+                 u.bigTile(R.drawable.ic_next, "التالي", this::mediaNext)}};
         for (TextView[] r : t) {
-            LinearLayout lr = row();
-            for (TextView b : r) weighted(lr, b, 1);
-            weighted(grid, lr, 1);
+            LinearLayout lr = u.row();
+            for (TextView b : r) u.weighted(lr, b, 1);
+            u.weighted(grid, lr, 1);
         }
-        weighted(area, grid, 1);
+        u.weighted(area, grid, 1);
         return area;
-    }
-
-    private TextView bigTile(int res, String label, Runnable r) {
-        TextView b = tile(res, label, false, r);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17 * ui);
-        Drawable d = icon(res, pal.fg, 40);
-        if (d != null) b.setCompoundDrawables(null, d, null, null);
-        b.setGravity(Gravity.CENTER);
-        return b;
-    }
-
-    private TextView title(String s) {
-        TextView t = text(s, 14, pal.muted);
-        t.setTypeface(MEDIUM);
-        t.setLetterSpacing(0.06f);
-        t.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        return t;
-    }
-
-    private FrameLayout.LayoutParams at(int gravity, int w, int h, int margin) {
-        FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(w, h, gravity);
-        p.setMargins(margin, margin, margin, margin);
-        return p;
     }
 
     /** Live map with driving overlays: speed, follow/zoom, and one-tap destinations. */
@@ -973,210 +795,210 @@ public class MainActivity extends Activity implements LocationListener {
         View mv = liveMap.obtain(!day);
         if (mv == null) return null;
         FrameLayout f = new FrameLayout(this);
-        f.setBackground(shape(pal.panel, ThemeSpec.Colors.withAlpha(pal.stroke, 0x30), spec.radius));
+        f.setBackground(u.shape(pal.panel, ThemeSpec.Colors.withAlpha(pal.stroke, 0x30), spec.radius));
         f.setClipToOutline(true);
-        f.setMinimumHeight(dp(340));
+        f.setMinimumHeight(u.dp(340));
         f.addView(mv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         int wrap = ViewGroup.LayoutParams.WRAP_CONTENT;
 
         // Speed bubble (top-start)
-        LinearLayout sp = column();
+        LinearLayout sp = u.column();
         sp.setGravity(Gravity.CENTER);
-        sp.setBackground(shape(0xD90B1220, 0, 18));
-        sp.setPadding(dp(14), dp(6), dp(14), dp(8));
-        TextView speed = text("—", 40, 0xFFFFFFFF);
-        speed.setTypeface(LIGHT);
+        sp.setBackground(u.shape(0xD90B1220, 0, 18));
+        sp.setPadding(u.dp(14), u.dp(6), u.dp(14), u.dp(8));
+        TextView speed = u.text("—", 40, 0xFFFFFFFF);
+        speed.setTypeface(PhantomUi.LIGHT);
         speedViews.add(speed);
         sp.addView(speed);
-        TextView unit = text("كم/س", 12, 0xB3FFFFFF);
+        TextView unit = u.text("كم/س", 12, 0xB3FFFFFF);
         unit.setPadding(0, 0, 0, 0);
         sp.addView(unit);
-        f.addView(sp, at(Gravity.TOP | Gravity.START, wrap, wrap, dp(10)));
+        f.addView(sp, u.at(Gravity.TOP | Gravity.START, wrap, wrap, u.dp(10)));
 
         // Map controls (top-end)
-        LinearLayout ctl = column();
-        ctl.addView(pill(R.drawable.ic_explore, "", false, this::cycleMapView));
-        View gap0 = new View(this); ctl.addView(gap0, new LinearLayout.LayoutParams(1, dp(6)));
+        LinearLayout ctl = u.column();
+        ctl.addView(u.pill(R.drawable.ic_explore, "", false, this::cycleMapView));
+        View gap0 = new View(this); ctl.addView(gap0, new LinearLayout.LayoutParams(1, u.dp(6)));
         if (big) {
-            ctl.addView(pill(R.drawable.ic_layers, mapPitch() > 0 ? "3D" : "2D", false, this::toggle3d));
-            View gap3 = new View(this); ctl.addView(gap3, new LinearLayout.LayoutParams(1, dp(6)));
+            ctl.addView(u.pill(R.drawable.ic_layers, mapPitch() > 0 ? "3D" : "2D", false, this::toggle3d));
+            View gap3 = new View(this); ctl.addView(gap3, new LinearLayout.LayoutParams(1, u.dp(6)));
         }
-        ctl.addView(pill(R.drawable.ic_my_location, "", false, () -> liveMap.recenter()));
-        View gap1 = new View(this); ctl.addView(gap1, new LinearLayout.LayoutParams(1, dp(6)));
-        ctl.addView(pill(R.drawable.ic_add, "", false, () -> liveMap.zoom(true)));
-        View gap2 = new View(this); ctl.addView(gap2, new LinearLayout.LayoutParams(1, dp(6)));
-        ctl.addView(pill(R.drawable.ic_remove, "", false, () -> liveMap.zoom(false)));
-        f.addView(ctl, at(Gravity.TOP | Gravity.END, wrap, wrap, dp(10)));
+        ctl.addView(u.pill(R.drawable.ic_my_location, "", false, () -> liveMap.recenter()));
+        View gap1 = new View(this); ctl.addView(gap1, new LinearLayout.LayoutParams(1, u.dp(6)));
+        ctl.addView(u.pill(R.drawable.ic_add, "", false, () -> liveMap.zoom(true)));
+        View gap2 = new View(this); ctl.addView(gap2, new LinearLayout.LayoutParams(1, u.dp(6)));
+        ctl.addView(u.pill(R.drawable.ic_remove, "", false, () -> liveMap.zoom(false)));
+        f.addView(ctl, u.at(Gravity.TOP | Gravity.END, wrap, wrap, u.dp(10)));
 
         if (!hasGpsPermission()) {
-            f.addView(pill(R.drawable.ic_my_location, "تفعيل الموقع لعرض مكانك", true, this::requestGps),
-                    at(Gravity.CENTER, wrap, wrap, dp(10)));
+            f.addView(u.pill(R.drawable.ic_my_location, "تفعيل الموقع لعرض مكانك", true, this::requestGps),
+                    u.at(Gravity.CENTER, wrap, wrap, u.dp(10)));
         }
 
         // Destinations (bottom)
-        LinearLayout bottom = row();
+        LinearLayout bottom = u.row();
         final String[] sug = suggestion();
         List<TextView> pills = new ArrayList<>();
         if (sug != null) {
-            TextView sugPill = pill(R.drawable.ic_star, sug[0], true, () -> navigateTo(sug[0], sug[1]));
+            TextView sugPill = u.pill(R.drawable.ic_star, sug[0], true, () -> navigateTo(sug[0], sug[1]));
             sugPill.setOnLongClickListener(v -> suggestionMenu(sug));
             pills.add(sugPill);
         }
-        pills.add(pill(R.drawable.ic_place, big ? "الوجهات" : "", false, this::openHub));
-        pills.add(pill(R.drawable.ic_mic, big ? "صوت" : "", false, this::voice));
-        pills.add(pill(R.drawable.ic_home, big ? "المنزل" : "", false, () -> savedPlace("home", "المنزل")));
-        pills.add(pill(R.drawable.ic_work, big ? "العمل" : "", false, () -> savedPlace("work", "العمل")));
-        if (big) pills.add(pill(R.drawable.ic_fuel, "", false, () -> openMaps("محطات وقود", false)));
+        pills.add(u.pill(R.drawable.ic_place, big ? "الوجهات" : "", false, this::openHub));
+        pills.add(u.pill(R.drawable.ic_mic, big ? "صوت" : "", false, this::voice));
+        pills.add(u.pill(R.drawable.ic_home, big ? "المنزل" : "", false, () -> savedPlace("home", "المنزل")));
+        pills.add(u.pill(R.drawable.ic_work, big ? "العمل" : "", false, () -> savedPlace("work", "العمل")));
+        if (big) pills.add(u.pill(R.drawable.ic_fuel, "", false, () -> openMaps("محطات وقود", false)));
         for (TextView t : pills) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(wrap, wrap);
-            lp.setMarginEnd(dp(6));
+            lp.setMarginEnd(u.dp(6));
             bottom.addView(t, lp);
         }
         android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this);
         hs.setHorizontalScrollBarEnabled(false);
         hs.addView(bottom);
-        f.addView(hs, at(Gravity.BOTTOM | Gravity.START, wrap, wrap, dp(10)));
+        f.addView(hs, u.at(Gravity.BOTTOM | Gravity.START, wrap, wrap, u.dp(10)));
         return f;
     }
 
     private void navCard(LinearLayout c, boolean big, boolean compact) {
-        add(c, title("الملاحة • " + navAppShortName()));
+        u.add(c, u.title("الملاحة • " + nav.shortName()));
         final String[] sug = suggestion();
         if (sug != null) {
-            TextView sb = button(sug[0] + " — انطلق", true, () -> navigateTo(sug[0], sug[1]));
+            TextView sb = u.button(sug[0] + " — انطلق", true, () -> navigateTo(sug[0], sug[1]));
             sb.setOnLongClickListener(v -> suggestionMenu(sug));
-            Drawable st = icon(R.drawable.ic_star, pal.onAccent, 20);
-            if (st != null) { sb.setCompoundDrawablesRelative(st, null, null, null); sb.setCompoundDrawablePadding(dp(6)); }
-            if (big) sb.setMinHeight(dp(60));
-            add(c, sb);
-            add(c, text(sug[2] + " • اضغط مطولاً للخيارات", 11, pal.muted));
+            Drawable st = u.icon(R.drawable.ic_star, pal.onAccent, 20);
+            if (st != null) { sb.setCompoundDrawablesRelative(st, null, null, null); sb.setCompoundDrawablePadding(u.dp(6)); }
+            if (big) sb.setMinHeight(u.dp(60));
+            u.add(c, sb);
+            u.add(c, u.text(sug[2] + " • اضغط مطولاً للخيارات", 11, pal.muted));
         }
-        TextView open = button("فتح " + navAppShortName(), sug == null, () -> openMaps("", false));
-        add(c, button("مركز الملاحة", false, this::openHub));
-        if (big && sug == null) open.setMinHeight(dp(60));
-        add(c, open);
-        add(c, buttonRow(
-                tile(R.drawable.ic_home, "المنزل", false, () -> savedPlace("home", "المنزل")),
-                tile(R.drawable.ic_work, "العمل", false, () -> savedPlace("work", "العمل")),
-                tile(R.drawable.ic_search, "بحث", false, () -> ask("الوجهة (عنوان أو إحداثيات)", "", s -> navigateTo(null, s)))));
-        if (!compact) add(c, buttonRow(
-                tile(R.drawable.ic_mic, "صوت", false, this::voice),
-                tile(R.drawable.ic_fuel, "وقود", false, () -> openMaps("محطات وقود", false)),
-                tile(R.drawable.ic_parking, "موقفي", false, this::parkingMenu)));
+        TextView open = u.button("فتح " + nav.shortName(), sug == null, () -> openMaps("", false));
+        u.add(c, u.button("مركز الملاحة", false, this::openHub));
+        if (big && sug == null) open.setMinHeight(u.dp(60));
+        u.add(c, open);
+        u.add(c, u.buttonRow(
+                u.tile(R.drawable.ic_home, "المنزل", false, () -> savedPlace("home", "المنزل")),
+                u.tile(R.drawable.ic_work, "العمل", false, () -> savedPlace("work", "العمل")),
+                u.tile(R.drawable.ic_search, "بحث", false, () -> ask("الوجهة (عنوان أو إحداثيات)", "", s -> navigateTo(null, s)))));
+        if (!compact) u.add(c, u.buttonRow(
+                u.tile(R.drawable.ic_mic, "صوت", false, this::voice),
+                u.tile(R.drawable.ic_fuel, "وقود", false, () -> openMaps("محطات وقود", false)),
+                u.tile(R.drawable.ic_parking, "موقفي", false, this::parkingMenu)));
     }
 
     /** Phantom Digital Cluster: real GPS speed, heading, signal quality and trip computer only. */
     private void speedCard(LinearLayout c, boolean big, boolean compact) {
-        add(c, title("العدادات"));
+        u.add(c, u.title("العدادات"));
         ClusterView cv = new ClusterView(this);
         cv.setColors(pal.fg, pal.muted, pal.accent);
         cv.setStyle(spec.cluster);
         clusters.add(cv);
-        c.addView(cv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(big ? 300 : compact ? 170 : 220)));
-        if (!compact) add(c, buttonRow(
-                button("تصفير الرحلة", false, () -> {
+        c.addView(cv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, u.dp(big ? 300 : compact ? 170 : 220)));
+        if (!compact) u.add(c, u.buttonRow(
+                u.button("تصفير الرحلة", false, () -> {
                     trip.reset(System.currentTimeMillis());
                     prefs.edit().putString("trip", trip.toJson()).apply();
                     updateClusters();
                     toast("تم تصفير عداد الرحلة");
                 }),
-                button(ClusterView.STYLE_NAMES[spec.cluster], false, this::cycleClusterStyle)));
-        if (!hasGpsPermission()) add(c, button("تفعيل قراءة الموقع", false, this::requestGps));
-        else if (!providerEnabled()) add(c, button("تشغيل الموقع", false, () -> system(Settings.ACTION_LOCATION_SOURCE_SETTINGS)));
+                u.button(ClusterView.STYLE_NAMES[spec.cluster], false, this::cycleClusterStyle)));
+        if (!hasGpsPermission()) u.add(c, u.button("تفعيل قراءة الموقع", false, this::requestGps));
+        else if (!providerEnabled()) u.add(c, u.button("تشغيل الموقع", false, () -> system(Settings.ACTION_LOCATION_SOURCE_SETTINGS)));
     }
 
     private void mediaCard(LinearLayout c, boolean compact) {
         mediaShownAvailable = media.available();
         if (media.available()) {
-            LinearLayout np = row();
+            LinearLayout np = u.row();
             mediaArt = new ImageView(this);
             mediaArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            mediaArt.setBackground(shape(ThemeSpec.Colors.withAlpha(pal.fg, 0x14), 0, 10));
+            mediaArt.setBackground(u.shape(ThemeSpec.Colors.withAlpha(pal.fg, 0x14), 0, 10));
             mediaArt.setClipToOutline(true);
             mediaArt.setContentDescription("غلاف الألبوم");
-            np.addView(mediaArt, new LinearLayout.LayoutParams(dp(compact ? 48 : 64), dp(compact ? 48 : 64)));
-            LinearLayout tx = column();
-            mediaTitle = text("", compact ? 15 : 17, pal.fg);
-            mediaTitle.setTypeface(MEDIUM);
+            np.addView(mediaArt, new LinearLayout.LayoutParams(u.dp(compact ? 48 : 64), u.dp(compact ? 48 : 64)));
+            LinearLayout tx = u.column();
+            mediaTitle = u.text("", compact ? 15 : 17, pal.fg);
+            mediaTitle.setTypeface(PhantomUi.MEDIUM);
             mediaTitle.setGravity(Gravity.START);
             mediaTitle.setSingleLine(true);
             mediaTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            mediaSub = text("", 13, pal.muted);
+            mediaSub = u.text("", 13, pal.muted);
             mediaSub.setGravity(Gravity.START);
             mediaSub.setSingleLine(true);
             mediaSub.setEllipsize(android.text.TextUtils.TruncateAt.END);
             tx.addView(mediaTitle);
             tx.addView(mediaSub);
             np.addView(tx, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-            add(c, np);
+            u.add(c, np);
             mediaBar = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
             mediaBar.setMax(1000);
             mediaBar.setProgressTintList(android.content.res.ColorStateList.valueOf(pal.accent));
             mediaBar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(ThemeSpec.Colors.withAlpha(pal.fg, 0x30)));
-            LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(6));
-            bp.setMargins(dp(6), dp(4), dp(6), 0);
+            LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, u.dp(6));
+            bp.setMargins(u.dp(6), u.dp(4), u.dp(6), 0);
             c.addView(mediaBar, bp);
-            mediaTime = text("", 11, pal.muted);
+            mediaTime = u.text("", 11, pal.muted);
             mediaTime.setGravity(Gravity.END);
             mediaTime.setTextDirection(View.TEXT_DIRECTION_LTR);
-            add(c, mediaTime);
+            u.add(c, mediaTime);
         } else {
-            add(c, title("الوسائط"));
+            u.add(c, u.title("الوسائط"));
             if (!media.hasAccess() && !compact && !prefs.getBoolean("mediaAskOff", false))
-                add(c, button("عرض اسم الأغنية والغلاف", false, this::mediaAccessDialog));
-            else if (media.hasAccess()) add(c, text("لا يوجد تشغيل حالياً", 13, pal.muted));
+                u.add(c, u.button("عرض اسم الأغنية والغلاف", false, this::mediaAccessDialog));
+            else if (media.hasAccess()) u.add(c, u.text("لا يوجد تشغيل حالياً", 13, pal.muted));
         }
-        TextView pt = tile(media.playing ? R.drawable.ic_pause : R.drawable.ic_play, "", true, this::mediaPlayPause);
+        TextView pt = u.tile(media.playing ? R.drawable.ic_pause : R.drawable.ic_play, "", true, this::mediaPlayPause);
         playTiles.add(pt);
-        add(c, buttonRow(
-                tile(R.drawable.ic_prev, "", false, this::mediaPrevious),
+        u.add(c, u.buttonRow(
+                u.tile(R.drawable.ic_prev, "", false, this::mediaPrevious),
                 pt,
-                tile(R.drawable.ic_next, "", false, this::mediaNext)));
-        add(c, buttonRow(
-                tile(R.drawable.ic_vol_down, "", false, () -> volume(AudioManager.ADJUST_LOWER)),
-                tile(R.drawable.ic_vol_up, "", false, () -> volume(AudioManager.ADJUST_RAISE)),
-                tile(R.drawable.ic_apps, compact ? "" : "المشغّل", false, () -> chooseApp("music", "اختر مشغل الموسيقى", false))));
+                u.tile(R.drawable.ic_next, "", false, this::mediaNext)));
+        u.add(c, u.buttonRow(
+                u.tile(R.drawable.ic_vol_down, "", false, () -> volume(AudioManager.ADJUST_LOWER)),
+                u.tile(R.drawable.ic_vol_up, "", false, () -> volume(AudioManager.ADJUST_RAISE)),
+                u.tile(R.drawable.ic_apps, compact ? "" : "المشغّل", false, () -> chooseApp("music", "اختر مشغل الموسيقى", false))));
     }
 
     private void favCard(LinearLayout c, boolean compact) {
-        add(c, title("المفضلة"));
+        u.add(c, u.title("المفضلة"));
         List<Favorites.Item> favs = Favorites.parse(prefs.getString("favs", ""));
-        if (favs.isEmpty()) add(c, text("أضف وجهاتك المتكررة للوصول بلمسة واحدة", 13, pal.muted));
+        if (favs.isEmpty()) u.add(c, u.text("أضف وجهاتك المتكررة للوصول بلمسة واحدة", 13, pal.muted));
         int max = compact ? 2 : 4;
         for (int k = 0; k < favs.size() && k < max; k += 2) {
             final Favorites.Item a = favs.get(k);
-            TextView ba = button(a.name, false, () -> navigateTo(a.name, a.query));
+            TextView ba = u.button(a.name, false, () -> navigateTo(a.name, a.query));
             if (k + 1 < favs.size() && k + 1 < max) {
                 final Favorites.Item b = favs.get(k + 1);
-                add(c, buttonRow(ba, button(b.name, false, () -> navigateTo(b.name, b.query))));
-            } else add(c, buttonRow(ba));
+                u.add(c, u.buttonRow(ba, u.button(b.name, false, () -> navigateTo(b.name, b.query))));
+            } else u.add(c, u.buttonRow(ba));
         }
-        add(c, button(favs.size() > max ? "كل المفضلة (" + favs.size() + ")" : "إدارة المفضلة", false, this::favoritesMenu));
+        u.add(c, u.button(favs.size() > max ? "كل المفضلة (" + favs.size() + ")" : "إدارة المفضلة", false, this::favoritesMenu));
     }
 
     private void clockCard(LinearLayout c, boolean big) {
-        LinearLayout tr = row();
+        LinearLayout tr = u.row();
         tr.setGravity(Gravity.CENTER);
-        TextView t = text("—", big ? 104 : 64, pal.fg);
-        t.setTypeface(LIGHT);
+        TextView t = u.text("—", big ? 104 : 64, pal.fg);
+        t.setTypeface(PhantomUi.LIGHT);
         t.setTextDirection(View.TEXT_DIRECTION_LTR);
         timeViews.add(t);
-        TextView ap = text("", big ? 26 : 18, pal.accent);
-        ap.setTypeface(MEDIUM);
+        TextView ap = u.text("", big ? 26 : 18, pal.accent);
+        ap.setTypeface(PhantomUi.MEDIUM);
         ampmViews.add(ap);
         tr.addView(t);
         tr.addView(ap);
-        add(c, tr);
-        TextView d = text("", 16, pal.fg);
-        d.setTypeface(MEDIUM);
+        u.add(c, tr);
+        TextView d = u.text("", 16, pal.fg);
+        d.setTypeface(PhantomUi.MEDIUM);
         dateViews.add(d);
-        add(c, d);
-        TextView hj = text("", 14, pal.muted);
+        u.add(c, d);
+        TextView hj = u.text("", 14, pal.muted);
         hijriViews.add(hj);
-        add(c, hj);
+        u.add(c, hj);
         Calendar cal = Calendar.getInstance();
         double[] rs = riseSet(cal);
-        if (rs != null) add(c, text("الشروق " + hm12(rs[0]) + "   •   الغروب " + hm12(rs[1]), 12, pal.muted));
+        if (rs != null) u.add(c, u.text("الشروق " + hm12(rs[0]) + "   •   الغروب " + hm12(rs[1]), 12, pal.muted));
     }
 
     private String hm12(double h) {
@@ -1267,7 +1089,7 @@ public class MainActivity extends Activity implements LocationListener {
                 break;
             }
             case FUEL: reply("أقرب محطات الوقود"); openMaps("محطات وقود", false); break;
-            case OPEN_MAPS: reply("فتح " + navAppShortName()); openMaps("", false); break;
+            case OPEN_MAPS: reply("فتح " + nav.shortName()); openMaps("", false); break;
             case OPEN_APPS: openDrawer(); break;
             case PLAY: if (!media.playing) mediaPlayPause(); break;
             case PAUSE: if (media.playing || !media.available()) mediaPlayPause(); break;
@@ -1297,36 +1119,19 @@ public class MainActivity extends Activity implements LocationListener {
         openMapsDirect(q, navigate);
     }
 
-    private boolean installed(String pkg) {
-        try { return getPackageManager().getApplicationInfo(pkg, 0).enabled; }
-        catch (Exception e) { return false; }
-    }
-
-    /** Chosen navigation app; defaults to the first one installed (Google Maps, Organic Maps, Waze). */
-    private String navPackage() {
-        String p = prefs.getString("navApp", "");
-        if (!p.isEmpty()) return p;
-        for (String c : NavQuery.APP_PACKAGES) if (installed(c)) return c;
-        return NavQuery.MAPS_PACKAGE;
-    }
-
-    private String navAppShortName() {
-        String p = navPackage();
-        return NavQuery.ORGANIC_PACKAGE.equals(p) ? "Organic Maps" : NavQuery.WAZE_PACKAGE.equals(p) ? "Waze" : "Google Maps";
-    }
 
     private void navAppMenu() {
         final String[] items = new String[NavQuery.APP_PACKAGES.length];
         int cur = 0;
         for (int k = 0; k < items.length; k++) {
-            items[k] = NavQuery.APP_NAMES[k] + (installed(NavQuery.APP_PACKAGES[k]) ? "" : " — غير مثبت");
-            if (NavQuery.APP_PACKAGES[k].equals(navPackage())) cur = k;
+            items[k] = NavQuery.APP_NAMES[k] + (nav.installed(NavQuery.APP_PACKAGES[k]) ? "" : " — غير مثبت");
+            if (NavQuery.APP_PACKAGES[k].equals(nav.navPackage())) cur = k;
         }
         showRtl(dialog().setTitle("تطبيق الملاحة").setSingleChoiceItems(items, cur, (d, j) -> {
             String pkg = NavQuery.APP_PACKAGES[j];
             prefs.edit().putString("navApp", pkg).apply();
             d.dismiss();
-            if (!installed(pkg)) mapsMissing("", false);
+            if (!nav.installed(pkg)) mapsMissing("", false);
             render();
         }));
     }
@@ -1337,8 +1142,8 @@ public class MainActivity extends Activity implements LocationListener {
 
     private void openMapsDirect(String q, boolean navigate) {
         boolean empty = q == null || q.trim().isEmpty();
-        final String pkg = navPackage();
-        if (!installed(pkg)) { logMaps(pkg + " not installed/disabled"); mapsMissing(empty ? "" : q, navigate); return; }
+        final String pkg = nav.navPackage();
+        if (!nav.installed(pkg)) { logMaps(pkg + " not installed/disabled"); mapsMissing(empty ? "" : q, navigate); return; }
         Intent i;
         if (empty) {
             i = getPackageManager().getLaunchIntentForPackage(pkg);
@@ -1403,6 +1208,74 @@ public class MainActivity extends Activity implements LocationListener {
             toast("التعرف الصوتي غير متوفر في هذه الشاشة — استخدم الميكروفون داخل Google Maps");
             openMaps("", false);
         }
+    }
+
+    // ------------------------------------------------------------------ boot experience
+    /**
+     * Short PHANTOM boot screen drawn OVER the already-rendered home screen, so it never
+     * delays the UI: the dashboard is live underneath and the overlay fades out (~0.8 s).
+     * Skipped in ECO and when disabled.
+     */
+    private void showSplash() {
+        final ViewGroup decor = (ViewGroup) getWindow().getDecorView();
+        final LinearLayout sp = u.column();
+        sp.setGravity(Gravity.CENTER);
+        sp.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{pal.bg1, pal.bg2}));
+        sp.setClickable(true);
+        if (logo != null) {
+            ImageView iv = new ImageView(this);
+            iv.setImageBitmap(logo);
+            sp.addView(iv, new LinearLayout.LayoutParams(u.dp(96), u.dp(96)));
+        }
+        TextView brand = u.text("PHANTOM", 44, pal.fg);
+        brand.setTypeface(PhantomUi.LIGHT);
+        brand.setLetterSpacing(0.35f);
+        sp.addView(brand);
+        TextView sub = u.text(prefs.getString("car", "DRIVE 2030"), 15, pal.accent);
+        sub.setLetterSpacing(0.2f);
+        sp.addView(sub);
+        decor.addView(sp, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        brand.setAlpha(0f);
+        brand.animate().alpha(1f).setDuration(250).start();
+        sp.animate().alpha(0f).setStartDelay(550).setDuration(300)
+                .withEndAction(() -> decor.removeView(sp)).start();
+    }
+
+    // ------------------------------------------------------------------ default launcher (official)
+    private static final int REQ_ROLE = 18;
+
+    private boolean isDefaultHome() {
+        try {
+            ResolveInfo r = getPackageManager().resolveActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+                    PackageManager.MATCH_DEFAULT_ONLY);
+            return r != null && r.activityInfo != null && getPackageName().equals(r.activityInfo.packageName);
+        } catch (Exception e) { return false; }
+    }
+
+    private void homeRoleMenu() {
+        boolean held = isDefaultHome();
+        String[] items = {held ? "PHANTOM هو الواجهة الرئيسية ✓" : "تعيين PHANTOM واجهة رئيسية",
+                "الرجوع إلى لانشر المصنع (إعدادات النظام)",
+                "شاشة الإقلاع القصيرة: " + (prefs.getBoolean("noSplash", false) ? "متوقفة" : "مفعّلة")};
+        showRtl(dialog().setTitle("الواجهة الرئيسية").setItems(items, (d, j) -> {
+            if (j == 0 && !held) requestHomeRole();
+            else if (j == 1) system(Settings.ACTION_HOME_SETTINGS);
+            else if (j == 2) prefs.edit().putBoolean("noSplash", !prefs.getBoolean("noSplash", false)).apply();
+        }));
+    }
+
+    /** Android 10+: the system RoleManager dialog. Older versions: the system home-app settings. */
+    private void requestHomeRole() {
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                android.app.role.RoleManager rm = getSystemService(android.app.role.RoleManager.class);
+                if (rm != null && rm.isRoleAvailable(android.app.role.RoleManager.ROLE_HOME)) {
+                    startActivityForResult(rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_HOME), REQ_ROLE);
+                    return;
+                }
+            } catch (Exception ignored) { }
+        }
+        system(Settings.ACTION_HOME_SETTINGS);
     }
 
     // ------------------------------------------------------------------ parking memory
@@ -1489,30 +1362,30 @@ public class MainActivity extends Activity implements LocationListener {
     }
 
     private View buildJournal() {
-        LinearLayout root = column();
-        root.setPadding(dp(12), dp(4), dp(12), dp(6));
-        LinearLayout bar = row();
-        TextView t = text("سجل الرحلات", 20, pal.fg);
-        t.setTypeface(MEDIUM);
+        LinearLayout root = u.column();
+        root.setPadding(u.dp(12), u.dp(4), u.dp(12), u.dp(6));
+        LinearLayout bar = u.row();
+        TextView t = u.text("سجل الرحلات", 20, pal.fg);
+        t.setTypeface(PhantomUi.MEDIUM);
         t.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         bar.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        bar.addView(button("رجوع", true, () -> { closeSubScreens(); render(); }), new LinearLayout.LayoutParams(dp(120), ViewGroup.LayoutParams.WRAP_CONTENT));
-        add(root, bar);
-        LinearLayout body = column();
+        bar.addView(u.button("رجوع", true, () -> { closeSubScreens(); render(); }), new LinearLayout.LayoutParams(u.dp(120), ViewGroup.LayoutParams.WRAP_CONTENT));
+        u.add(root, bar);
+        LinearLayout body = u.column();
         boolean on = prefs.getBoolean("journalOn", false);
-        if (!on) add(body, text("السجل متوقف. فعّله ليحفظ ملخص كل رحلة على هذه الشاشة فقط (بلا مسارات أو إحداثيات).", 14, pal.muted));
-        add(body, buttonRow(
-                button(on ? "إيقاف السجل" : "تفعيل السجل", !on, () -> { prefs.edit().putBoolean("journalOn", !prefs.getBoolean("journalOn", false)).apply(); render(); }),
-                button("تصدير CSV", false, this::exportJournal),
-                button("حذف الكل", false, () -> showRtl(dialog().setTitle("حذف سجل الرحلات؟").setMessage("لا يمكن التراجع.")
+        if (!on) u.add(body, u.text("السجل متوقف. فعّله ليحفظ ملخص كل رحلة على هذه الشاشة فقط (بلا مسارات أو إحداثيات).", 14, pal.muted));
+        u.add(body, u.buttonRow(
+                u.button(on ? "إيقاف السجل" : "تفعيل السجل", !on, () -> { prefs.edit().putBoolean("journalOn", !prefs.getBoolean("journalOn", false)).apply(); render(); }),
+                u.button("تصدير CSV", false, this::exportJournal),
+                u.button("حذف الكل", false, () -> showRtl(dialog().setTitle("حذف سجل الرحلات؟").setMessage("لا يمكن التراجع.")
                         .setPositiveButton("حذف", (d, w) -> { final JournalStore j = journal(); io.execute(j::clear); journalRows = new ArrayList<>(); render(); })
                         .setNegativeButton("إلغاء", null)))));
         java.util.TimeZone tz = java.util.TimeZone.getDefault();
         long now = System.currentTimeMillis();
         JournalMath.Totals w = JournalMath.totals(journalRows, JournalMath.weekStart(now, tz));
         JournalMath.Totals m = JournalMath.totals(journalRows, JournalMath.monthStart(now, tz));
-        add(body, buttonRow(totalsTile("هذا الأسبوع", w), totalsTile("هذا الشهر", m)));
-        add(body, section("آخر الرحلات"));
+        u.add(body, u.buttonRow(totalsTile("هذا الأسبوع", w), totalsTile("هذا الشهر", m)));
+        u.add(body, u.section("آخر الرحلات"));
         SimpleDateFormat df = new SimpleDateFormat("EEE d MMM", Locale.forLanguageTag("ar-SA-u-nu-latn"));
         int shown = 0;
         for (TripSegmenter.Trip x : journalRows) {
@@ -1520,14 +1393,14 @@ public class MainActivity extends Activity implements LocationListener {
             String line = df.format(new Date(x.start)) + "  •  " + hm12(clockHours(x.start)) + " – " + hm12(clockHours(x.end))
                     + "  •  " + String.format(Locale.ROOT, "%.1f كم", x.km) + "  •  " + TripComputer.duration(x.movingMs)
                     + (x.partial ? "  •  جزئي" : "");
-            TextView r = text(line, 14, pal.fg);
+            TextView r = u.text(line, 14, pal.fg);
             r.setGravity(Gravity.START);
-            r.setBackground(shape(ThemeSpec.Colors.withAlpha(pal.fg, 0x0C), 0, 12));
-            r.setPadding(dp(12), dp(10), dp(12), dp(10));
-            add(body, r);
+            r.setBackground(u.shape(ThemeSpec.Colors.withAlpha(pal.fg, 0x0C), 0, 12));
+            r.setPadding(u.dp(12), u.dp(10), u.dp(12), u.dp(10));
+            u.add(body, r);
         }
-        if (journalRows.isEmpty()) add(body, text("لا توجد رحلات مسجلة بعد.", 14, pal.muted));
-        add(body, text("«جزئي»: لم يصل GPS إلى PHANTOM طوال الرحلة (مثلاً أثناء فتح تطبيق ملاحة بملء الشاشة)، فسُجّل الجزء المعروف فقط.", 12, pal.muted));
+        if (journalRows.isEmpty()) u.add(body, u.text("لا توجد رحلات مسجلة بعد.", 14, pal.muted));
+        u.add(body, u.text("«جزئي»: لم يصل GPS إلى PHANTOM طوال الرحلة (مثلاً أثناء فتح تطبيق ملاحة بملء الشاشة)، فسُجّل الجزء المعروف فقط.", 12, pal.muted));
         ScrollView sc = new ScrollView(this);
         sc.addView(body);
         root.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
@@ -1542,10 +1415,10 @@ public class MainActivity extends Activity implements LocationListener {
 
     private TextView totalsTile(String label, JournalMath.Totals t) {
         double avg = t.avgKmh();
-        TextView v = text(label + "\n" + t.trips + " رحلة  •  " + String.format(Locale.ROOT, "%.0f كم", t.km) + "\n"
+        TextView v = u.text(label + "\n" + t.trips + " رحلة  •  " + String.format(Locale.ROOT, "%.0f كم", t.km) + "\n"
                 + TripComputer.duration(t.movingMs) + "  •  متوسط " + (Double.isNaN(avg) ? "—" : Math.round(avg) + " كم/س"), 14, pal.fg);
-        v.setBackground(panelBg(pal.panel, 0));
-        v.setPadding(dp(10), dp(12), dp(10), dp(12));
+        v.setBackground(u.panelBg(pal.panel, 0));
+        v.setPadding(u.dp(10), u.dp(12), u.dp(10), u.dp(12));
         return v;
     }
 
@@ -1619,9 +1492,10 @@ public class MainActivity extends Activity implements LocationListener {
         l.add(new String[]{"GPS", gpsStateText() + (age >= 0 ? " • آخر قراءة قبل " + age + " ث" : " • لا قراءة بعد")
                 + (last != null && last.hasAccuracy() ? " • دقة " + Math.round(last.getAccuracy()) + " م" : "")});
         l.add(new String[]{"قفل القيادة", locked() ? "مفعّل (حركة)" : "غير مفعّل"});
+        l.add(new String[]{"الواجهة الرئيسية", isDefaultHome() ? "PHANTOM" : "لانشر آخر (المصنع)"});
         l.add(new String[]{"الخريطة", !perf().liveMap ? "متوقفة (اقتصادي)" : liveMap.failed() ? "تعذر تشغيل المحرك" : mapFailToastShown ? "فشل تحميل (اتصال؟)" : "تعمل"});
         l.add(new String[]{"الإنترنت", netState()});
-        l.add(new String[]{"تطبيق الملاحة", navAppShortName() + (installed(navPackage()) ? "" : " — غير مثبت")});
+        l.add(new String[]{"تطبيق الملاحة", nav.shortName() + (nav.installed(nav.navPackage()) ? "" : " — غير مثبت")});
         l.add(new String[]{"إذن الموقع", hasGpsPermission() ? "ممنوح" : "غير ممنوح"});
         l.add(new String[]{"إذن الإشعارات (الوسائط)", media.hasAccess() ? "ممنوح" : "غير ممنوح"});
         l.add(new String[]{"جلسة وسائط", media.available() ? "متصلة (" + media.appName + ")" : "لا توجد"});
@@ -1634,44 +1508,44 @@ public class MainActivity extends Activity implements LocationListener {
     private void openDiag() { closeSubScreens(); inDiag = true; animateNext = true; render(); }
 
     private View buildDiag() {
-        LinearLayout root = column();
-        root.setPadding(dp(12), dp(4), dp(12), dp(6));
-        LinearLayout bar = row();
-        TextView t = text("التشخيص", 20, pal.fg);
-        t.setTypeface(MEDIUM);
+        LinearLayout root = u.column();
+        root.setPadding(u.dp(12), u.dp(4), u.dp(12), u.dp(6));
+        LinearLayout bar = u.row();
+        TextView t = u.text("التشخيص", 20, pal.fg);
+        t.setTypeface(PhantomUi.MEDIUM);
         t.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         bar.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        bar.addView(button("تحديث", false, this::render), new LinearLayout.LayoutParams(dp(110), ViewGroup.LayoutParams.WRAP_CONTENT));
-        bar.addView(button("رجوع", true, () -> { closeSubScreens(); render(); }), new LinearLayout.LayoutParams(dp(110), ViewGroup.LayoutParams.WRAP_CONTENT));
-        add(root, bar);
-        LinearLayout body = column();
+        bar.addView(u.button("تحديث", false, this::render), new LinearLayout.LayoutParams(u.dp(110), ViewGroup.LayoutParams.WRAP_CONTENT));
+        bar.addView(u.button("رجوع", true, () -> { closeSubScreens(); render(); }), new LinearLayout.LayoutParams(u.dp(110), ViewGroup.LayoutParams.WRAP_CONTENT));
+        u.add(root, bar);
+        LinearLayout body = u.column();
         for (String[] f : diagFacts()) {
-            LinearLayout r = row();
-            TextView k = text(f[0], 14, pal.muted);
+            LinearLayout r = u.row();
+            TextView k = u.text(f[0], 14, pal.muted);
             k.setGravity(Gravity.START);
             r.addView(k, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-            TextView v = text(f[1], 14, pal.fg);
+            TextView v = u.text(f[1], 14, pal.fg);
             v.setGravity(Gravity.START);
             r.addView(v, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2));
-            add(body, r);
+            u.add(body, r);
         }
-        add(body, section("أدوات الصيانة"));
+        u.add(body, u.section("أدوات الصيانة"));
         List<View> tools = new ArrayList<>();
-        tools.add(chip("إعادة تهيئة الخريطة", false, () -> { liveMap.onDestroy(); mapFailToastShown = false; render(); toast("أُعيدت تهيئة الخريطة"); }));
-        tools.add(chip("إعادة فحص الموقع", false, () -> { stopGps(); startGps(); render(); }));
-        tools.add(chip("مسح ذاكرة الأيقونات", false, () -> { iconCache.evictAll(); toast("مُسحت ذاكرة الأيقونات المؤقتة"); }));
-        tools.add(chip("إعادة ضبط الثيم", false, () -> showRtl(dialog().setTitle("إعادة ضبط الثيم؟")
+        tools.add(u.chip("إعادة تهيئة الخريطة", false, () -> { liveMap.onDestroy(); mapFailToastShown = false; render(); toast("أُعيدت تهيئة الخريطة"); }));
+        tools.add(u.chip("إعادة فحص الموقع", false, () -> { stopGps(); startGps(); render(); }));
+        tools.add(u.chip("مسح ذاكرة الأيقونات", false, () -> { iconCache.evictAll(); toast("مُسحت ذاكرة الأيقونات المؤقتة"); }));
+        tools.add(u.chip("إعادة ضبط الثيم", false, () -> showRtl(dialog().setTitle("إعادة ضبط الثيم؟")
                 .setPositiveButton("نعم", (d, w) -> apply(ThemeSpec.defaults())).setNegativeButton("إلغاء", null))));
-        tools.add(chip("تفعيل الوضع الاقتصادي", eco(), () -> setPerf(PerformanceMode.ECO)));
-        tools.add(chip("تصدير تقرير", false, this::exportReport));
-        tools.add(chip("مسح سجل الأخطاء", false, () -> { new File(getFilesDir(), "errors.log").delete(); render(); }));
-        grid(body, tools, landscape() ? 4 : 2);
-        add(body, section("سجل الأخطاء المحلي"));
+        tools.add(u.chip("تفعيل الوضع الاقتصادي", eco(), () -> setPerf(PerformanceMode.ECO)));
+        tools.add(u.chip("تصدير تقرير", false, this::exportReport));
+        tools.add(u.chip("مسح سجل الأخطاء", false, () -> { new File(getFilesDir(), "errors.log").delete(); render(); }));
+        u.grid(body, tools, landscape() ? 4 : 2);
+        u.add(body, u.section("سجل الأخطاء المحلي"));
         String log = errorLog();
-        TextView lv = text(log.isEmpty() ? "لا توجد أخطاء مسجلة." : log, 11, log.isEmpty() ? pal.muted : pal.fg);
+        TextView lv = u.text(log.isEmpty() ? "لا توجد أخطاء مسجلة." : log, 11, log.isEmpty() ? pal.muted : pal.fg);
         lv.setGravity(Gravity.START);
         lv.setTextDirection(View.TEXT_DIRECTION_LTR);
-        add(body, lv);
+        u.add(body, lv);
         ScrollView sc = new ScrollView(this);
         sc.addView(body);
         root.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
@@ -1766,10 +1640,10 @@ public class MainActivity extends Activity implements LocationListener {
             String sub = media.artist.isEmpty() ? media.appName : media.artist + "  •  " + media.appName;
             mediaSub.setText(sub);
             if (media.art != null) mediaArt.setImageBitmap(media.art);
-            else mediaArt.setImageDrawable(icon(R.drawable.ic_play, pal.muted, 28));
+            else mediaArt.setImageDrawable(u.icon(R.drawable.ic_play, pal.muted, 28));
         }
         for (TextView t : playTiles) {
-            Drawable d = icon(media.playing ? R.drawable.ic_pause : R.drawable.ic_play, pal.onAccent, 28);
+            Drawable d = u.icon(media.playing ? R.drawable.ic_pause : R.drawable.ic_play, pal.onAccent, 28);
             if (d != null) t.setCompoundDrawables(null, d, null, null);
         }
         updateMediaProgress();
@@ -1920,14 +1794,14 @@ public class MainActivity extends Activity implements LocationListener {
                 "عنوان المنزل", "عنوان العمل", "اسم السيارة",
                 "الوضع النهاري / الليلي", "وضع الأداء: " + perf().ar,
                 "الأقمار الصناعية والخرائط دون اتصال",
-                "اختيار الواجهة الرئيسية (أو الرجوع للانشر المصنع)",
+                "الواجهة الرئيسية وشاشة الإقلاع",
                 "إعدادات البلوتوث", "إعدادات الموقع", "إعدادات أندرويد",
                 "إعادة اختيار مشغل الموسيقى", "إعادة اختيار تطبيق الهاتف",
                 "الخرائط بتقسيم الشاشة: " + (splitEnabled() ? "مفعّل" : "متوقف"),
                 "فتح الخريطة المقسومة تلقائياً عند التشغيل: " + (prefs.getBoolean("autoSplit", false) ? "مفعّل" : "متوقف"),
                 "مسرّع الخرائط (فحص السرعة وإصلاحها)",
                 "تفضيلات المسار (تجنب الرسوم / الطرق السريعة)",
-                "تطبيق الملاحة: " + navAppShortName(),
+                "تطبيق الملاحة: " + nav.shortName(),
                 "نظام الساعة: " + (prefs.getBoolean("clock24", false) ? "24 ساعة" : "12 ساعة"),
                 "وضع القيادة المبسّط: " + (prefs.getBoolean("driveMode", false) ? "مفعّل" : "متوقف"),
                 "تشغيل الوضع المبسّط تلقائياً أثناء الحركة: " + (prefs.getBoolean("driveModeAuto", false) ? "مفعّل" : "متوقف"),
@@ -1950,7 +1824,7 @@ public class MainActivity extends Activity implements LocationListener {
                 case 3: dayNightMenu(); break;
                 case 4: perfMenu(); break;
                 case 5: mapsHelp(); break;
-                case 6: system(Settings.ACTION_HOME_SETTINGS); break;
+                case 6: homeRoleMenu(); break;
                 case 7: system(Settings.ACTION_BLUETOOTH_SETTINGS); break;
                 case 8: system(Settings.ACTION_LOCATION_SOURCE_SETTINGS); break;
                 case 9: system(Settings.ACTION_SETTINGS); break;
@@ -1995,8 +1869,8 @@ public class MainActivity extends Activity implements LocationListener {
     }
 
     private void mapsMissing(final String q, final boolean navigate) {
-        final String pkg = navPackage();
-        final String name = navAppShortName();
+        final String pkg = nav.navPackage();
+        final String name = nav.shortName();
         showRtl(dialog().setTitle(name + " غير متوفر").setMessage(
                 "تطبيق " + name + " غير مثبت أو معطّل في هذه الشاشة.\n\nثبّته من المتجر، أو اختر تطبيق ملاحة آخر من الإعدادات، أو افتح الخرائط في المتصفح مؤقتاً.")
                 .setPositiveButton("المتجر", (d, w) -> {
@@ -2010,10 +1884,10 @@ public class MainActivity extends Activity implements LocationListener {
     }
 
     private void routeOptions() {
-        if (!NavQuery.MAPS_PACKAGE.equals(navPackage())) {
+        if (!NavQuery.MAPS_PACKAGE.equals(nav.navPackage())) {
             showRtl(dialog().setTitle("تفضيلات المسار")
                     .setMessage("تجنّب الرسوم والطرق السريعة والعبّارات يُرسَل فقط إلى Google Maps عبر رابطه الرسمي.\n"
-                            + navAppShortName() + " لا يستقبل هذه التفضيلات من التطبيقات الأخرى؛ اضبطها من داخل إعداداته.")
+                            + nav.shortName() + " لا يستقبل هذه التفضيلات من التطبيقات الأخرى؛ اضبطها من داخل إعداداته.")
                     .setPositiveButton("حسناً", null));
             return;
         }
@@ -2118,7 +1992,7 @@ public class MainActivity extends Activity implements LocationListener {
         if (text.isEmpty()) { toast("انسخ رابط موقع (Google Maps أو Waze أو geo:) أو إحداثيات أولاً"); return; }
         double[] c = NavQuery.coordsFromLink(text);
         if (c != null) { navigateTo("موقع من رابط", NavQuery.format(c[0], c[1])); return; }
-        if (NavQuery.isGoogleMapsLink(text) && installed(NavQuery.MAPS_PACKAGE)) {
+        if (NavQuery.isGoogleMapsLink(text) && nav.installed(NavQuery.MAPS_PACKAGE)) {
             // Short links can only be resolved by Google Maps itself (no network calls from PHANTOM).
             Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(text)).setPackage(NavQuery.MAPS_PACKAGE)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -2189,7 +2063,7 @@ public class MainActivity extends Activity implements LocationListener {
         if (iconLoading.contains(e.id)) return;
         iconLoading.add(e.id);
         final PackageManager pm = getPackageManager();
-        final int size = dp(48);
+        final int size = u.dp(48);
         io.execute(() -> {
             Bitmap b = null;
             try {
@@ -2227,11 +2101,11 @@ public class MainActivity extends Activity implements LocationListener {
     }
 
     private View buildDrawer() {
-        LinearLayout root = column();
-        root.setPadding(dp(12), dp(4), dp(12), dp(6));
-        LinearLayout bar = row();
-        TextView t = text("التطبيقات", 20, pal.fg);
-        t.setTypeface(MEDIUM);
+        LinearLayout root = u.column();
+        root.setPadding(u.dp(12), u.dp(4), u.dp(12), u.dp(6));
+        LinearLayout bar = u.row();
+        TextView t = u.text("التطبيقات", 20, pal.fg);
+        t.setTypeface(PhantomUi.MEDIUM);
         bar.addView(t);
         final EditText search = new EditText(this);
         search.setSingleLine(true);
@@ -2239,8 +2113,8 @@ public class MainActivity extends Activity implements LocationListener {
         search.setTextColor(pal.fg);
         search.setHintTextColor(pal.muted);
         search.setTextDirection(View.TEXT_DIRECTION_ANY_RTL);
-        search.setBackground(shape(ThemeSpec.Colors.withAlpha(pal.fg, 0x12), 0, 14));
-        search.setPadding(dp(14), dp(8), dp(14), dp(8));
+        search.setBackground(u.shape(ThemeSpec.Colors.withAlpha(pal.fg, 0x12), 0, 14));
+        search.setPadding(u.dp(14), u.dp(8), u.dp(14), u.dp(8));
         boolean lockedNow = locked();
         search.setEnabled(!lockedNow);
         search.setHint(lockedNow ? "البحث متاح أثناء التوقف" : "بحث عن تطبيق");
@@ -2250,33 +2124,33 @@ public class MainActivity extends Activity implements LocationListener {
             @Override public void afterTextChanged(android.text.Editable e) { drawerQuery = e.toString(); refreshDrawer(); }
         });
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-        sp.setMargins(dp(10), 0, dp(10), 0);
+        sp.setMargins(u.dp(10), 0, u.dp(10), 0);
         bar.addView(search, sp);
-        bar.addView(button("رجوع", true, () -> { inDrawer = false; animateNext = true; render(); }),
-                new LinearLayout.LayoutParams(dp(120), ViewGroup.LayoutParams.WRAP_CONTENT));
-        add(root, bar);
+        bar.addView(u.button("رجوع", true, () -> { inDrawer = false; animateNext = true; render(); }),
+                new LinearLayout.LayoutParams(u.dp(120), ViewGroup.LayoutParams.WRAP_CONTENT));
+        u.add(root, bar);
 
-        LinearLayout chips = row();
+        LinearLayout chips = u.row();
         String[][] filters = Build.VERSION.SDK_INT >= 26
                 ? new String[][]{{"all", "الكل"}, {"fav", "المفضلة"}, {"recent", "الأخيرة"}, {"maps", "الملاحة"}, {"audio", "الصوت"}}
                 : new String[][]{{"all", "الكل"}, {"fav", "المفضلة"}, {"recent", "الأخيرة"}};
         for (final String[] f : filters) {
-            TextView c = chip(f[1], f[0].equals(drawerFilter), () -> { drawerFilter = f[0]; render(); });
+            TextView c = u.chip(f[1], f[0].equals(drawerFilter), () -> { drawerFilter = f[0]; render(); });
             chips.addView(c, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         }
         int hiddenCount = appList("hiddenApps", AppLists.MAX_HIDDEN).size();
         if (hiddenCount > 0 || drawerShowHidden)
-            chips.addView(chip(drawerShowHidden ? "رجوع للقائمة" : "المخفية (" + hiddenCount + ")", drawerShowHidden,
+            chips.addView(u.chip(drawerShowHidden ? "رجوع للقائمة" : "المخفية (" + hiddenCount + ")", drawerShowHidden,
                     () -> { drawerShowHidden = !drawerShowHidden; render(); }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f));
-        add(root, chips);
+        u.add(root, chips);
 
         android.widget.GridView grid = new android.widget.GridView(this);
         Configuration cf = getResources().getConfiguration();
         grid.setNumColumns(Math.max(3, Math.min(8, Math.round(cf.screenWidthDp / (130f * Math.max(ui, 0.8f))))));
-        grid.setVerticalSpacing(dp(6));
-        grid.setHorizontalSpacing(dp(6));
+        grid.setVerticalSpacing(u.dp(6));
+        grid.setHorizontalSpacing(u.dp(6));
         grid.setSelector(new android.graphics.drawable.ColorDrawable(0));
-        final int cellH = dp(108);
+        final int cellH = u.dp(108);
         drawerAdapter = new android.widget.BaseAdapter() {
             @Override public int getCount() { return drawerItems.size(); }
             @Override public Object getItem(int i) { return drawerItems.get(i); }
@@ -2286,13 +2160,13 @@ public class MainActivity extends Activity implements LocationListener {
                 ImageView iv;
                 TextView tv;
                 if (cv == null) {
-                    cell = column();
+                    cell = u.column();
                     cell.setGravity(Gravity.CENTER);
                     cell.setMinimumHeight(cellH);
-                    cell.setBackground(shape(ThemeSpec.Colors.withAlpha(pal.fg, 0x0C), 0, 16));
+                    cell.setBackground(u.shape(ThemeSpec.Colors.withAlpha(pal.fg, 0x0C), 0, 16));
                     iv = new ImageView(MainActivity.this);
-                    cell.addView(iv, new LinearLayout.LayoutParams(dp(48), dp(48)));
-                    tv = text("", 13, pal.fg);
+                    cell.addView(iv, new LinearLayout.LayoutParams(u.dp(48), u.dp(48)));
+                    tv = u.text("", 13, pal.fg);
                     tv.setMaxLines(2);
                     tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     cell.addView(tv);
@@ -2306,7 +2180,7 @@ public class MainActivity extends Activity implements LocationListener {
                 tv.setText(e.label);
                 Bitmap b = iconCache.get(e.id);
                 if (b != null) iv.setImageBitmap(b);
-                else { iv.setImageDrawable(icon(R.drawable.ic_apps, pal.muted, 40)); loadIcon(e); }
+                else { iv.setImageDrawable(u.icon(R.drawable.ic_apps, pal.muted, 40)); loadIcon(e); }
                 return cell;
             }
         };
@@ -2314,7 +2188,7 @@ public class MainActivity extends Activity implements LocationListener {
         grid.setOnItemClickListener((a, v, i, id) -> launchFromDrawer(drawerItems.get(i)));
         grid.setOnItemLongClickListener((a, v, i, id) -> { appMenu(drawerItems.get(i)); return true; });
         root.addView(grid, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-        add(root, text(lockedNow ? "إدارة التطبيقات متاحة أثناء التوقف" : "اضغط مطولاً على تطبيق: تثبيت في المفضلة، إخفاء، معلومات", 12, pal.muted));
+        u.add(root, u.text(lockedNow ? "إدارة التطبيقات متاحة أثناء التوقف" : "اضغط مطولاً على تطبيق: تثبيت في المفضلة، إخفاء، معلومات", 12, pal.muted));
         refreshDrawer();
         return root;
     }
@@ -2323,60 +2197,60 @@ public class MainActivity extends Activity implements LocationListener {
     private void openHub() { inHub = true; animateNext = true; render(); }
 
     private View buildHub() {
-        LinearLayout root = column();
-        root.setPadding(dp(12), dp(4), dp(12), dp(6));
-        LinearLayout bar = row();
-        TextView t = text("مركز الملاحة", 20, pal.fg);
-        t.setTypeface(MEDIUM);
+        LinearLayout root = u.column();
+        root.setPadding(u.dp(12), u.dp(4), u.dp(12), u.dp(6));
+        LinearLayout bar = u.row();
+        TextView t = u.text("مركز الملاحة", 20, pal.fg);
+        t.setTypeface(PhantomUi.MEDIUM);
         t.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         bar.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        bar.addView(text("عبر " + navAppShortName(), 13, pal.muted));
-        TextView back = button("رجوع", true, () -> { inHub = false; animateNext = true; render(); });
-        bar.addView(back, new LinearLayout.LayoutParams(dp(130), ViewGroup.LayoutParams.WRAP_CONTENT));
-        add(root, bar);
+        bar.addView(u.text("عبر " + nav.shortName(), 13, pal.muted));
+        TextView back = u.button("رجوع", true, () -> { inHub = false; animateNext = true; render(); });
+        bar.addView(back, new LinearLayout.LayoutParams(u.dp(130), ViewGroup.LayoutParams.WRAP_CONTENT));
+        u.add(root, bar);
 
-        LinearLayout body = column();
+        LinearLayout body = u.column();
         boolean land = landscape();
         int cols = land ? 5 : 3;
         final String[] sug = suggestion();
         List<View> tiles = new ArrayList<>();
         if (sug != null) {
-            TextView st = tile(R.drawable.ic_star, sug[0], true, () -> navigateTo(sug[0], sug[1]));
+            TextView st = u.tile(R.drawable.ic_star, sug[0], true, () -> navigateTo(sug[0], sug[1]));
             st.setOnLongClickListener(v -> suggestionMenu(sug));
             tiles.add(st);
         }
-        tiles.add(tile(R.drawable.ic_home, "المنزل", false, () -> savedPlace("home", "المنزل")));
-        tiles.add(tile(R.drawable.ic_work, "العمل", false, () -> savedPlace("work", "العمل")));
-        tiles.add(tile(R.drawable.ic_fuel, "أقرب وقود", false, () -> openMaps("محطات وقود", false)));
-        tiles.add(tile(R.drawable.ic_restaurant, "مطاعم", false, () -> openMaps("مطاعم", false)));
-        tiles.add(tile(R.drawable.ic_hospital, "مستشفيات", false, () -> openMaps("مستشفى", false)));
-        tiles.add(tile(R.drawable.ic_pharmacy, "صيدليات", false, () -> openMaps("صيدلية", false)));
-        tiles.add(tile(R.drawable.ic_parking, "موقفي", false, this::parkingMenu));
-        tiles.add(tile(R.drawable.ic_search, "بحث", false, () -> ask("الوجهة (عنوان أو إحداثيات)", "", s -> navigateTo(null, s))));
-        tiles.add(tile(R.drawable.ic_mic, "أمر صوتي", false, this::voice));
-        tiles.add(tile(R.drawable.ic_link, "لصق رابط موقع", false, this::pasteLocation));
-        grid(body, tiles, cols);
+        tiles.add(u.tile(R.drawable.ic_home, "المنزل", false, () -> savedPlace("home", "المنزل")));
+        tiles.add(u.tile(R.drawable.ic_work, "العمل", false, () -> savedPlace("work", "العمل")));
+        tiles.add(u.tile(R.drawable.ic_fuel, "أقرب وقود", false, () -> openMaps("محطات وقود", false)));
+        tiles.add(u.tile(R.drawable.ic_restaurant, "مطاعم", false, () -> openMaps("مطاعم", false)));
+        tiles.add(u.tile(R.drawable.ic_hospital, "مستشفيات", false, () -> openMaps("مستشفى", false)));
+        tiles.add(u.tile(R.drawable.ic_pharmacy, "صيدليات", false, () -> openMaps("صيدلية", false)));
+        tiles.add(u.tile(R.drawable.ic_parking, "موقفي", false, this::parkingMenu));
+        tiles.add(u.tile(R.drawable.ic_search, "بحث", false, () -> ask("الوجهة (عنوان أو إحداثيات)", "", s -> navigateTo(null, s))));
+        tiles.add(u.tile(R.drawable.ic_mic, "أمر صوتي", false, this::voice));
+        tiles.add(u.tile(R.drawable.ic_link, "لصق رابط موقع", false, this::pasteLocation));
+        u.grid(body, tiles, cols);
 
         List<SmartNav.Entry> hist = SmartNav.parse(prefs.getString("history", ""));
         if (!hist.isEmpty()) {
-            add(body, section("الوجهات الأخيرة"));
+            u.add(body, u.section("الوجهات الأخيرة"));
             List<View> r = new ArrayList<>();
             for (int k = 0; k < hist.size() && k < (land ? 6 : 4); k++) {
                 final SmartNav.Entry e = hist.get(k);
-                r.add(tile(R.drawable.ic_history, e.name, false, () -> navigateTo(e.name, e.query)));
+                r.add(u.tile(R.drawable.ic_history, e.name, false, () -> navigateTo(e.name, e.query)));
             }
-            grid(body, r, land ? 6 : 2);
+            u.grid(body, r, land ? 6 : 2);
         }
         List<Favorites.Item> favs = Favorites.parse(prefs.getString("favs", ""));
-        add(body, section("المفضلة"));
+        u.add(body, u.section("المفضلة"));
         List<View> f = new ArrayList<>();
         for (int k = 0; k < favs.size() && k < 8; k++) {
             final Favorites.Item it = favs.get(k);
-            f.add(tile(R.drawable.ic_place, it.name, false, () -> navigateTo(it.name, it.query)));
+            f.add(u.tile(R.drawable.ic_place, it.name, false, () -> navigateTo(it.name, it.query)));
         }
-        f.add(tile(R.drawable.ic_add, "إدارة", false, this::favoritesMenu));
-        grid(body, f, land ? 6 : 3);
-        add(body, text(perf().liveMap ? "تلميح: اضغط مطولاً على الخريطة لاختيار وجهة (أثناء التوقف)." : "", 12, pal.muted));
+        f.add(u.tile(R.drawable.ic_add, "إدارة", false, this::favoritesMenu));
+        u.grid(body, f, land ? 6 : 3);
+        u.add(body, u.text(perf().liveMap ? "تلميح: اضغط مطولاً على الخريطة لاختيار وجهة (أثناء التوقف)." : "", 12, pal.muted));
 
         ScrollView sc = new ScrollView(this);
         sc.addView(body);
@@ -2397,12 +2271,12 @@ public class MainActivity extends Activity implements LocationListener {
     }
 
     private void about() {
-        String v = "0.2.0";
+        String v = "1.0.0";
         try { v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception ignored) { }
         showRtl(dialog().setTitle("PHANTOM DRIVE " + v).setMessage(
                 "لانشر سيارات مستقل ومجاني: دون إعلانات أو اشتراكات أو تحليلات أو خدمات مدفوعة.\n"
                         + "لا يعدّل نظام المصنع ولا MCU ولا CANBUS ولا يحتاج روت.\n"
-                        + "للرجوع إلى لانشر المصنع: الإعدادات ← اختيار الواجهة الرئيسية.")
+                        + "للرجوع إلى لانشر المصنع: الإعدادات ← الواجهة الرئيسية وشاشة الإقلاع ← الرجوع إلى لانشر المصنع.")
                 .setPositiveButton("حسناً", null));
     }
 
@@ -2419,143 +2293,105 @@ public class MainActivity extends Activity implements LocationListener {
         apply(t);
     }
 
-    private TextView section(String s) {
-        TextView t = text(s, 16, pal.accent);
-        t.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        t.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        t.setPadding(dp(8), dp(14), dp(8), dp(2));
-        return t;
-    }
-
-    private TextView chip(String label, boolean selected, Runnable r) {
-        TextView b = button(label, selected, r);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15 * ui);
-        return b;
-    }
-
-    private View swatch(int c1, int c2, int stroke, String label, final Runnable r) {
-        TextView v = text(label, 13, ThemeSpec.Colors.luminance(c1) >= 0.5 ? 0xFF142035 : 0xFFFFFFFF);
-        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.BR_TL, new int[]{c1, c2});
-        g.setCornerRadius(rawDp(12));
-        g.setStroke(rawDp(3), stroke);
-        v.setBackground(g);
-        v.setMinHeight(Math.max(rawDp(48), dp(58)));
-        v.setFocusable(true);
-        v.setOnClickListener(w -> r.run());
-        return v;
-    }
-
-    private void grid(LinearLayout parent, List<View> views, int cols) {
-        for (int k = 0; k < views.size(); k += cols) {
-            LinearLayout r = row();
-            for (int j = k; j < k + cols; j++) {
-                LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-                p.setMargins(dp(4), dp(4), dp(4), dp(4));
-                r.addView(j < views.size() ? views.get(j) : new View(this), p);
-            }
-            parent.addView(r);
-        }
-    }
-
     private View buildFactory() {
-        LinearLayout root = column();
-        root.setPadding(dp(12), dp(6), dp(12), dp(6));
+        LinearLayout root = u.column();
+        root.setPadding(u.dp(12), u.dp(6), u.dp(12), u.dp(6));
         boolean land = landscape();
         int cols = land ? 5 : 3;
 
-        LinearLayout bar = row();
-        TextView t = text("مصنع الثيمات • " + spec.name, 21, pal.accent);
+        LinearLayout bar = u.row();
+        TextView t = u.text("مصنع الثيمات • " + spec.name, 21, pal.accent);
         t.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         t.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         bar.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        TextView back = button("✓ رجوع للرئيسية", true, () -> { inFactory = false; render(); });
+        TextView back = u.button("✓ رجوع للرئيسية", true, () -> { inFactory = false; render(); });
         bar.addView(back, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        add(root, bar);
+        u.add(root, bar);
 
-        LinearLayout body = column();
+        LinearLayout body = u.column();
         // Live preview
-        LinearLayout prev = row();
-        prev.setBackground(shape(pal.panel, pal.stroke, spec.radius));
-        prev.setPadding(dp(10), dp(8), dp(10), dp(8));
-        TextView pt = text(spec.layout.ar + " • " + (day ? "نهاري" : "ليلي") + (" • " + perf().ar), 16, pal.fg);
+        LinearLayout prev = u.row();
+        prev.setBackground(u.shape(pal.panel, pal.stroke, spec.radius));
+        prev.setPadding(u.dp(10), u.dp(8), u.dp(10), u.dp(8));
+        TextView pt = u.text(spec.layout.ar + " • " + (day ? "نهاري" : "ليلي") + (" • " + perf().ar), 16, pal.fg);
         prev.addView(pt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        TextView pb = button("زر رئيسي", true, () -> { });
-        prev.addView(pb, new LinearLayout.LayoutParams(dp(150), ViewGroup.LayoutParams.WRAP_CONTENT));
-        add(body, prev);
+        TextView pb = u.button("زر رئيسي", true, () -> { });
+        prev.addView(pb, new LinearLayout.LayoutParams(u.dp(150), ViewGroup.LayoutParams.WRAP_CONTENT));
+        u.add(body, prev);
 
         // Presets
-        add(body, section("الملفات الفاخرة (12)"));
-        grid(body, presetSwatches(ThemeSpec.luxury()), cols);
-        add(body, section("الثيمات الكلاسيكية (15)"));
-        grid(body, presetSwatches(ThemeSpec.classic()), cols);
-        add(body, text("كل ملف له نسخة نهارية وليلية مترابطة تُشتق تلقائياً.", 12, pal.muted));
+        u.add(body, u.section("الملفات الفاخرة (12)"));
+        u.grid(body, presetSwatches(ThemeSpec.luxury()), cols);
+        u.add(body, u.section("الثيمات الكلاسيكية (15)"));
+        u.grid(body, presetSwatches(ThemeSpec.classic()), cols);
+        u.add(body, u.text("كل ملف له نسخة نهارية وليلية مترابطة تُشتق تلقائياً.", 12, pal.muted));
 
-        add(body, section("شكل العدادات وحجم الخريطة"));
+        u.add(body, u.section("شكل العدادات وحجم الخريطة"));
         List<View> cl = new ArrayList<>();
         for (int k = 0; k < 3; k++) {
             final int st = k;
-            cl.add(chip(ClusterView.STYLE_NAMES[k], spec.cluster == k, () -> { ThemeSpec n = spec.copy(); n.cluster = st; applyKeepScroll(n); }));
+            cl.add(u.chip(ClusterView.STYLE_NAMES[k], spec.cluster == k, () -> { ThemeSpec n = spec.copy(); n.cluster = st; applyKeepScroll(n); }));
         }
         String[] ms = {"خريطة 60%", "خريطة 65%", "خريطة 70%"};
         for (int k = 0; k < 3; k++) {
             final int sz = k;
-            cl.add(chip(ms[k], spec.mapSize == k, () -> { ThemeSpec n = spec.copy(); n.mapSize = sz; applyKeepScroll(n); }));
+            cl.add(u.chip(ms[k], spec.mapSize == k, () -> { ThemeSpec n = spec.copy(); n.mapSize = sz; applyKeepScroll(n); }));
         }
-        grid(body, cl, land ? 6 : 3);
+        u.grid(body, cl, land ? 6 : 3);
 
         // Layout
-        add(body, section("التخطيط"));
+        u.add(body, u.section("التخطيط"));
         List<View> lay = new ArrayList<>();
         for (final ThemeSpec.Layout L : ThemeSpec.Layout.values())
-            lay.add(chip(L.ar, L == spec.layout, () -> { ThemeSpec n = spec.copy(); n.layout = L; applyKeepScroll(n); }));
-        grid(body, lay, cols);
+            lay.add(u.chip(L.ar, L == spec.layout, () -> { ThemeSpec n = spec.copy(); n.layout = L; applyKeepScroll(n); }));
+        u.grid(body, lay, cols);
 
         // Accent
-        add(body, section("لون التمييز"));
+        u.add(body, u.section("لون التمييز"));
         int[] accents = {0xFF62D7FF, 0xFF79B9FF, 0xFFE8BD64, 0xFF52F2D0, 0xFFC5A0FF, 0xFF75DC9B, 0xFFFFA681, 0xFFFF6B7A, 0xFFE9B3FF, 0xFFC6D1DD};
         List<View> ac = new ArrayList<>();
         for (final int a : accents)
-            ac.add(swatch(a, a, a == spec.accent ? pal.fg : 0x00000000, a == spec.accent ? "✓" : "", () -> { ThemeSpec n = spec.copy(); n.accent = a; applyKeepScroll(n); }));
-        grid(body, ac, cols);
-        add(body, buttonRow(chip("لون مخصص HEX", false, () -> hexInput("لون التمييز #RRGGBB", spec.accent, 0))));
+            ac.add(u.swatch(a, a, a == spec.accent ? pal.fg : 0x00000000, a == spec.accent ? "✓" : "", () -> { ThemeSpec n = spec.copy(); n.accent = a; applyKeepScroll(n); }));
+        u.grid(body, ac, cols);
+        u.add(body, u.buttonRow(u.chip("لون مخصص HEX", false, () -> hexInput("لون التمييز #RRGGBB", spec.accent, 0))));
 
         // Background
-        add(body, section("الخلفية المتدرجة (محلية وخفيفة)"));
+        u.add(body, u.section("الخلفية المتدرجة (محلية وخفيفة)"));
         int[][] bgs = {{0xFF060B16, 0xFF10263F}, {0xFF221A10, 0xFF4A3520}, {0xFF051416, 0xFF0D3036}, {0xFF140F24, 0xFF2D1F4D},
                 {0xFF0B0A08, 0xFF1F1A12}, {0xFF24121A, 0xFF4E2430}, {0xFF16181D, 0xFF2A2E36}, {0xFF0A1C15, 0xFF173B2C}, {0xFF0D1B29, 0xFF1F3D58}, {0xFFE8EDF3, 0xFFCAD7E6}};
         List<View> bv = new ArrayList<>();
         for (final int[] g : bgs) {
             boolean sel = g[0] == spec.bg1 && g[1] == spec.bg2;
-            bv.add(swatch(g[0], g[1], sel ? pal.accent : 0x33FFFFFF, sel ? "✓" : "", () -> { ThemeSpec n = spec.copy(); n.bg1 = g[0]; n.bg2 = g[1]; applyKeepScroll(n); }));
+            bv.add(u.swatch(g[0], g[1], sel ? pal.accent : 0x33FFFFFF, sel ? "✓" : "", () -> { ThemeSpec n = spec.copy(); n.bg1 = g[0]; n.bg2 = g[1]; applyKeepScroll(n); }));
         }
-        grid(body, bv, cols);
-        add(body, buttonRow(
-                chip("اللون 1 HEX", false, () -> hexInput("لون الخلفية الأول", spec.bg1, 1)),
-                chip("اللون 2 HEX", false, () -> hexInput("لون الخلفية الثاني", spec.bg2, 2)),
-                chip("اتجاه التدرج " + spec.angle + "°", false, () -> { ThemeSpec n = spec.copy(); n.angle = (n.angle + 45) % 360; applyKeepScroll(n); })));
+        u.grid(body, bv, cols);
+        u.add(body, u.buttonRow(
+                u.chip("اللون 1 HEX", false, () -> hexInput("لون الخلفية الأول", spec.bg1, 1)),
+                u.chip("اللون 2 HEX", false, () -> hexInput("لون الخلفية الثاني", spec.bg2, 2)),
+                u.chip("اتجاه التدرج " + spec.angle + "°", false, () -> { ThemeSpec n = spec.copy(); n.angle = (n.angle + 45) % 360; applyKeepScroll(n); })));
 
         // Size & radius
-        add(body, section("حجم البطاقات والزوايا"));
+        u.add(body, u.section("حجم البطاقات والزوايا"));
         String[] sizes = {"صغير", "متوسط", "كبير"};
         List<View> sz = new ArrayList<>();
-        for (int k = 0; k < 3; k++) { final int s = k; sz.add(chip(sizes[k], spec.size == k, () -> { ThemeSpec n = spec.copy(); n.size = s; applyKeepScroll(n); })); }
+        for (int k = 0; k < 3; k++) { final int s = k; sz.add(u.chip(sizes[k], spec.size == k, () -> { ThemeSpec n = spec.copy(); n.size = s; applyKeepScroll(n); })); }
         int[] radii = {0, 10, 18, 28};
-        for (final int r : radii) sz.add(chip("زاوية " + r, spec.radius == r, () -> { ThemeSpec n = spec.copy(); n.radius = r; applyKeepScroll(n); }));
-        grid(body, sz, land ? 7 : 4);
+        for (final int r : radii) sz.add(u.chip("زاوية " + r, spec.radius == r, () -> { ThemeSpec n = spec.copy(); n.radius = r; applyKeepScroll(n); }));
+        u.grid(body, sz, land ? 7 : 4);
 
         // Cards order & visibility
-        add(body, section("ترتيب البطاقات وإظهارها"));
+        u.add(body, u.section("ترتيب البطاقات وإظهارها"));
         for (int k = 0; k < spec.order.size(); k++) {
             final int idx = k;
             final String id = spec.order.get(k);
             final boolean shown = !spec.hidden.contains(id);
-            LinearLayout r = row();
-            TextView name = text((k + 1) + ". " + ThemeSpec.cardName(id), 16, shown ? pal.fg : pal.muted);
+            LinearLayout r = u.row();
+            TextView name = u.text((k + 1) + ". " + ThemeSpec.cardName(id), 16, shown ? pal.fg : pal.muted);
             name.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             r.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2));
-            r.addView(chip("▲", false, () -> moveCard(idx, -1)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-            r.addView(chip("▼", false, () -> moveCard(idx, 1)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-            r.addView(chip(shown ? "ظاهر" : "مخفي", shown, () -> {
+            r.addView(u.chip("▲", false, () -> moveCard(idx, -1)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            r.addView(u.chip("▼", false, () -> moveCard(idx, 1)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            r.addView(u.chip(shown ? "ظاهر" : "مخفي", shown, () -> {
                 ThemeSpec n = spec.copy();
                 if (shown) {
                     if (n.visibleCards().size() <= 1) { toast("يجب إبقاء بطاقة واحدة على الأقل"); return; }
@@ -2563,58 +2399,58 @@ public class MainActivity extends Activity implements LocationListener {
                 } else n.hidden.remove(id);
                 applyKeepScroll(n);
             }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f));
-            add(body, r);
+            u.add(body, r);
         }
 
         // Dock order & visibility
-        add(body, section("الشريط السفلي (حتى " + ThemeSpec.DOCK_MAX + " أزرار)"));
+        u.add(body, u.section("الشريط السفلي (حتى " + ThemeSpec.DOCK_MAX + " أزرار)"));
         for (int k = 0; k < spec.dock.size(); k++) {
             final int idx = k;
             final String id = spec.dock.get(k);
             final boolean fixed = ThemeSpec.D_SETTINGS.equals(id);
             final boolean shown = fixed || !spec.dockHidden.contains(id);
-            LinearLayout r = row();
-            TextView name = text((k + 1) + ". " + ThemeSpec.dockName(id), 16, shown ? pal.fg : pal.muted);
+            LinearLayout r = u.row();
+            TextView name = u.text((k + 1) + ". " + ThemeSpec.dockName(id), 16, shown ? pal.fg : pal.muted);
             name.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             r.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2));
-            r.addView(chip("▲", false, () -> moveDock(idx, -1)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-            r.addView(chip("▼", false, () -> moveDock(idx, 1)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-            r.addView(chip(fixed ? "ثابت" : shown ? "ظاهر" : "مخفي", shown && !fixed, () -> {
+            r.addView(u.chip("▲", false, () -> moveDock(idx, -1)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            r.addView(u.chip("▼", false, () -> moveDock(idx, 1)), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            r.addView(u.chip(fixed ? "ثابت" : shown ? "ظاهر" : "مخفي", shown && !fixed, () -> {
                 if (fixed) { toast("زر الإعدادات يبقى ظاهراً دائماً"); return; }
                 ThemeSpec n = spec.copy();
                 if (shown) n.dockHidden.add(id); else n.dockHidden.remove(id);
                 applyKeepScroll(n);
             }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f));
-            add(body, r);
+            u.add(body, r);
         }
 
         // Logo, performance, day/night
-        add(body, section("شعار السيارة"));
-        add(body, buttonRow(
-                chip(logo == null ? "رفع شعار (صورة من الجهاز)" : "تغيير الشعار", false, this::pickLogo),
-                chip("إزالة الشعار", false, () -> { new File(getFilesDir(), "logo.png").delete(); logo = null; applyKeepScroll(spec); })));
-        add(body, text("استخدم شعاراً تملك حق استخدامه. يُصغّر تلقائياً إلى 256 بكسل لتوفير الذاكرة.", 13, pal.muted));
+        u.add(body, u.section("شعار السيارة"));
+        u.add(body, u.buttonRow(
+                u.chip(logo == null ? "رفع شعار (صورة من الجهاز)" : "تغيير الشعار", false, this::pickLogo),
+                u.chip("إزالة الشعار", false, () -> { new File(getFilesDir(), "logo.png").delete(); logo = null; applyKeepScroll(spec); })));
+        u.add(body, u.text("استخدم شعاراً تملك حق استخدامه. يُصغّر تلقائياً إلى 256 بكسل لتوفير الذاكرة.", 13, pal.muted));
 
-        add(body, section("الأداء والوضع"));
+        u.add(body, u.section("الأداء والوضع"));
         int dn = prefs.getInt("daynight", SunTimes.AUTO);
-        add(body, buttonRow(
-                chip("الأداء: " + perf().ar, perf() != PerformanceMode.BALANCED, this::perfMenu),
-                chip("تلقائي", dn == SunTimes.AUTO, () -> setDayNight(SunTimes.AUTO)),
-                chip("نهاري", dn == SunTimes.DAY, () -> setDayNight(SunTimes.DAY)),
-                chip("ليلي", dn == SunTimes.NIGHT, () -> setDayNight(SunTimes.NIGHT))));
+        u.add(body, u.buttonRow(
+                u.chip("الأداء: " + perf().ar, perf() != PerformanceMode.BALANCED, this::perfMenu),
+                u.chip("تلقائي", dn == SunTimes.AUTO, () -> setDayNight(SunTimes.AUTO)),
+                u.chip("نهاري", dn == SunTimes.DAY, () -> setDayNight(SunTimes.DAY)),
+                u.chip("ليلي", dn == SunTimes.NIGHT, () -> setDayNight(SunTimes.NIGHT))));
 
         // Import / export
-        add(body, section("تصدير واستيراد (JSON آمن)"));
-        add(body, buttonRow(
-                chip("تصدير إلى ملف", false, this::exportFile),
-                chip("نسخ JSON", false, () -> {
+        u.add(body, u.section("تصدير واستيراد (JSON آمن)"));
+        u.add(body, u.buttonRow(
+                u.chip("تصدير إلى ملف", false, this::exportFile),
+                u.chip("نسخ JSON", false, () -> {
                     ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                     if (cm != null) { cm.setPrimaryClip(ClipData.newPlainText("PHANTOM theme", spec.toJson())); toast("نُسخ الثيم إلى الحافظة"); }
                 })));
-        add(body, buttonRow(
-                chip("استيراد من ملف", false, this::importFile),
-                chip("لصق من الحافظة", false, this::importClipboard),
-                chip("إعادة الضبط", false, () -> applyKeepScroll(ThemeSpec.defaults()))));
+        u.add(body, u.buttonRow(
+                u.chip("استيراد من ملف", false, this::importFile),
+                u.chip("لصق من الحافظة", false, this::importClipboard),
+                u.chip("إعادة الضبط", false, () -> applyKeepScroll(ThemeSpec.defaults()))));
 
         final ScrollView sc = new ScrollView(this);
         sc.addView(body);
@@ -2635,7 +2471,7 @@ public class MainActivity extends Activity implements LocationListener {
         List<View> sw = new ArrayList<>();
         for (final ThemeSpec p : list) {
             boolean sel = p.name.equals(spec.name);
-            sw.add(swatch(p.bg1, p.bg2, sel ? p.accent : ThemeSpec.Colors.withAlpha(p.accent, 0x66),
+            sw.add(u.swatch(p.bg1, p.bg2, sel ? p.accent : ThemeSpec.Colors.withAlpha(p.accent, 0x66),
                     (sel ? "✓ " : "") + p.name + "\n" + p.layout.ar, () -> {
                         ThemeSpec n = p.copy();
                         n.economy = spec.economy;
@@ -2758,6 +2594,10 @@ public class MainActivity extends Activity implements LocationListener {
     @Override
     protected void onActivityResult(int req, int result, Intent data) {
         super.onActivityResult(req, result, data);
+        if (req == REQ_ROLE) {
+            toast(isDefaultHome() ? "PHANTOM الآن الواجهة الرئيسية — للرجوع: الإعدادات ← الواجهة الرئيسية" : "بقيت الواجهة الرئيسية كما هي");
+            return;
+        }
         if (result != RESULT_OK || data == null) return;
         if ((req == REQ_CSV || req == REQ_REPORT) && data.getData() != null) {
             try (OutputStream o = getContentResolver().openOutputStream(data.getData())) {
